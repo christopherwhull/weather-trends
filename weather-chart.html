@@ -319,9 +319,13 @@ async function fetchOpenMeteo(station, startYear, endYear) {
 
 // ---- NOAA CDO ----
 async function noaaGet(path, token) {
-  const r = await fetch('https://www.ncdc.noaa.gov/cdo-web/api/v2/' + path, {headers:{token}});
-  if (!r.ok) throw new Error(`NOAA API error ${r.status}`);
-  return r.json();
+  // Route through local proxy to avoid CORS block on ncdc.noaa.gov
+  const sep = path.includes('?') ? '&' : '?';
+  const url = 'http://localhost:8744/noaa/' + path + sep + 'token=' + encodeURIComponent(token);
+  const r = await fetch(url);
+  const d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.reason || `NOAA API error ${r.status}`);
+  return d;
 }
 
 async function findNOAAStation(lat, lon, token) {
@@ -339,8 +343,10 @@ async function findNOAAStation(lat, lon, token) {
 }
 
 async function fetchNOAA(station, startYear, endYear) {
-  const token = document.getElementById('noaaToken').value.trim();
-  if (!token) throw new Error('Enter your NOAA CDO token to use this source');
+  const tokenEl = document.getElementById('noaaToken');
+  const token = (tokenEl.value || localStorage.getItem('noaa_token') || '').trim();
+  if (tokenEl && !tokenEl.value && token) tokenEl.value = token;
+  if (!token) throw new Error('Switch source to NOAA CDO and enter your token');
   // find nearest GHCND station
   const noaaStn = await findNOAAStation(station.lat, station.lon, token);
   const sid = noaaStn.id; // e.g. "GHCND:USW00094846"
