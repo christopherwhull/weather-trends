@@ -105,6 +105,16 @@ button:hover{opacity:.85;}
       <option value="days">Day count per year</option>
     </select>
 
+    <label>Data source</label>
+    <select id="dataSource" onchange="onSourceChange()">
+      <option value="openmeteo">Open-Meteo (free, no key)</option>
+      <option value="noaa">NOAA CDO (token required)</option>
+    </select>
+    <div id="noaaTokenWrap" style="display:none;margin-top:4px">
+      <input type="text" id="noaaToken" placeholder="Paste NOAA API token" style="font-size:.72rem;padding:4px 6px;width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--fg)" oninput="localStorage.setItem('noaa_token',this.value)">
+      <div style="font-size:.62rem;color:var(--muted);margin-top:2px">Free token: <a href="https://www.ncdc.noaa.gov/cdo-web/token" target="_blank" style="color:var(--accent)">ncdc.noaa.gov/cdo-web/token</a></div>
+    </div>
+
     <hr class="divider">
 
     <div class="panel-title" style="margin-bottom:6px">Chart Options</div>
@@ -268,9 +278,9 @@ async function resolveStation(query) {
 }
 
 // ---- Fetch weather data ----
-const CACHE_VERSION = 2;
-function cacheKey(station, startYear, endYear) {
-  return `wx_v${CACHE_VERSION}_${station.lat.toFixed(3)}_${station.lon.toFixed(3)}_${startYear}_${endYear}`;
+const CACHE_VERSION = 3;
+function cacheKey(station, startYear, endYear, source) {
+  return `wx_v${CACHE_VERSION}_${source||'om'}_${station.lat.toFixed(3)}_${station.lon.toFixed(3)}_${startYear}_${endYear}`;
 }
 function cacheGet(key) {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch(e) { return null; }
@@ -284,16 +294,80 @@ function cacheSet(key, data) {
 }
 
 async function fetchStationData(station, startYear, endYear) {
-  const key = cacheKey(station, startYear, endYear);
+  const src = document.getElementById('dataSource').value;
+  const key = cacheKey(station, startYear, endYear, src);
   const cached = cacheGet(key);
   if (cached) return cached;
+  let daily;
+  if (src === 'noaa') {
+    daily = await fetchNOAA(station, startYear, endYear);
+  } else {
+    daily = await fetchOpenMeteo(station, startYear, endYear);
+  }
+  cacheSet(key, daily);
+  return daily;
+}
+
+async function fetchOpenMeteo(station, startYear, endYear) {
   const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${station.lat}&longitude=${station.lon}&start_date=${startYear}-01-01&end_date=${endYear}-12-31&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto`;
   const r = await fetch(url);
   const d = await r.json();
   if (!r.ok || d.error) throw new Error(d.reason || `HTTP ${r.status}`);
   if (!d.daily?.time?.length) throw new Error('No data returned for this location/range');
-  cacheSet(key, d.daily);
   return d.daily;
+}
+
+// ---- NOAA CDO ----
+async function noaaGet(path, token) {
+  const r = await fetch('https://www.ncdc.noaa.gov/cdo-web/api/v2/' + path, {headers:{token}});
+  if (!r.ok) throw new Error(`NOAA API error ${r.status}`);
+  return r.json();
+}
+
+async function findNOAAStation(lat, lon, token) {
+  const pad = 0.4;
+  const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
+  const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=25`, token);
+  if (!d.results?.length) throw new Error('No NOAA GHCND station found near this location');
+  // pick closest by great-circle distance
+  function dist(s) {
+    const dLat = (s.latitude - lat) * Math.PI/180;
+    const dLon = (s.longitude - lon) * Math.PI/180;
+    return Math.sqrt(dLat*dLat + dLon*dLon);
+  }
+  return d.results.sort((a,b) => dist(a)-dist(b))[0];
+}
+
+async function fetchNOAA(station, startYear, endYear) {
+  const token = document.getElementById('noaaToken').value.trim();
+  if (!token) throw new Error('Enter your NOAA CDO token to use this source');
+  // find nearest GHCND station
+  const noaaStn = await findNOAAStation(station.lat, station.lon, token);
+  const sid = noaaStn.id; // e.g. "GHCND:USW00094846"
+
+  // fetch year by year — GHCND limit 1000 per call, ~730 records/year for TMAX+TMIN+PRCP
+  const time=[], tmax=[], tmin=[], prcp=[];
+  for (let yr = startYear; yr <= endYear; yr++) {
+    const path = `data?datasetid=GHCND&stationid=${sid}&datatypeid=TMAX,TMIN,PRCP&startdate=${yr}-01-01&enddate=${yr}-12-31&limit=1000&units=standard`;
+    const d = await noaaGet(path, token);
+    if (!d.results) continue;
+    // bucket by date
+    const byDate = {};
+    for (const r of d.results) {
+      if (!byDate[r.date]) byDate[r.date] = {};
+      byDate[r.date][r.datatype] = r.value;
+    }
+    for (const [date, vals] of Object.entries(byDate).sort()) {
+      time.push(date.slice(0,10));
+      tmax.push(vals.TMAX != null ? vals.TMAX : null);
+      tmin.push(vals.TMIN != null ? vals.TMIN : null);
+      prcp.push(vals.PRCP != null ? vals.PRCP / 100 : null); // hundredths of inches → inches
+    }
+    // small delay to respect 5 req/sec NOAA rate limit
+    await new Promise(r => setTimeout(r, 220));
+  }
+  if (!time.length) throw new Error('No data returned from NOAA for this station/range');
+  return {time, temperature_2m_max: tmax, temperature_2m_min: tmin, precipitation_sum: prcp};
 }
 
 function processData(daily, startYear, endYear, metric, threshold) {
@@ -346,6 +420,11 @@ async function addStation() {
   }
 }
 
+function onSourceChange() {
+  const noaa = document.getElementById('dataSource').value === 'noaa';
+  document.getElementById('noaaTokenWrap').style.display = noaa ? 'block' : 'none';
+}
+
 function onMetricChange() {
   const m = document.getElementById('metric').value;
   const lbl = document.getElementById('threshLabel');
@@ -375,6 +454,9 @@ function quickAdd(code) {
     b.onclick=function(){quickAdd(s);};
     el.appendChild(b);
   });
+  // restore saved NOAA token
+  var saved = localStorage.getItem('noaa_token');
+  if (saved) document.getElementById('noaaToken').value = saved;
 })();
 
 function removeStation(id) {
@@ -430,7 +512,8 @@ async function fetchAll() {
   let lastFetched = 0;
   for (let i = 0; i < stations.length; i++) {
     const s = stations[i];
-    const key = cacheKey(s, startYear, endYear);
+    const src = document.getElementById('dataSource').value;
+    const key = cacheKey(s, startYear, endYear, src);
     const fromCache = !!cacheGet(key);
     status.textContent = `Station ${i+1}/${stations.length}: ${s.name}${fromCache ? ' (cached)' : ''}…`;
     if (!fromCache && lastFetched > 0) {
