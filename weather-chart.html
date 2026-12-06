@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Weather Threshold Chart</title>
+<style>
+:root {
+  --bg:#0d1117; --surface:#161b22; --surface2:#1c2128;
+  --border:#30363d; --accent:#58a6ff; --green:#3fb950;
+  --red:#f85149; --text:#e6edf3; --muted:#8b949e;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+body{background:var(--bg);color:var(--text);font-family:'Courier New',monospace;min-height:100vh;padding:16px;}
+h1{font-size:1rem;letter-spacing:3px;text-transform:uppercase;color:var(--accent);margin-bottom:4px;}
+.sub{font-size:.7rem;color:var(--muted);letter-spacing:1px;margin-bottom:16px;}
+.layout{display:grid;grid-template-columns:280px 1fr;gap:16px;align-items:start;}
+@media(max-width:800px){.layout{grid-template-columns:1fr;}}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px;}
+.panel-title{font-size:.68rem;letter-spacing:2px;text-transform:uppercase;color:var(--muted);margin-bottom:12px;}
+label{display:block;font-size:.65rem;color:var(--muted);letter-spacing:1px;text-transform:uppercase;margin-bottom:3px;margin-top:8px;}
+input,select{width:100%;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:'Courier New',monospace;font-size:.85rem;padding:7px 9px;border-radius:4px;outline:none;transition:border-color .15s;}
+input:focus,select:focus{border-color:var(--accent);}
+input::placeholder{color:var(--muted);}
+.row{display:flex;gap:6px;margin-top:8px;}
+.row input,.row select{flex:1;}
+button{font-family:'Courier New',monospace;font-size:.75rem;letter-spacing:1px;padding:8px 14px;border-radius:4px;border:none;cursor:pointer;text-transform:uppercase;transition:opacity .15s;}
+button:hover{opacity:.85;}
+.btn-primary{background:var(--accent);color:#000;font-weight:bold;}
+.btn-primary:disabled{opacity:.5;cursor:not-allowed;}
+@keyframes spin{to{transform:rotate(360deg)}}
+.spinner{display:inline-block;width:12px;height:12px;border:2px solid #000;border-top-color:transparent;border-radius:50%;animation:spin .7s linear infinite;vertical-align:middle;margin-right:6px;}
+#fetchStatus{font-size:.72rem;color:var(--muted);margin-top:5px;min-height:1em;text-align:center;}
+.btn-secondary{background:var(--surface2);color:var(--text);border:1px solid var(--border);}
+.btn-danger{background:var(--surface2);color:var(--red);border:1px solid var(--border);}
+.btn-sm{padding:4px 8px;font-size:.65rem;}
+.btn-full{width:100%;margin-top:10px;}
+.station-list{margin-top:10px;display:flex;flex-direction:column;gap:6px;max-height:280px;overflow-y:auto;}
+.station-item{display:flex;align-items:center;gap:8px;padding:7px 9px;background:var(--surface2);border:1px solid var(--border);border-radius:4px;font-size:.78rem;}
+.station-swatch{width:14px;height:14px;border-radius:50%;flex-shrink:0;cursor:pointer;}
+.station-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.station-status{font-size:.62rem;color:var(--muted);}
+.chart-wrap{background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:16px;margin-bottom:12px;}
+.chart-wrap svg{width:100%;display:block;}
+.legend{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:10px;}
+.leg{display:flex;align-items:center;gap:6px;font-size:.72rem;cursor:pointer;padding:2px 6px;border-radius:3px;border:1px solid transparent;transition:border-color .1s;}
+.leg:hover{border-color:var(--border);}
+.leg.hidden{opacity:.35;}
+.leg-line{width:24px;height:3px;border-radius:2px;}
+.stats-table{width:100%;border-collapse:collapse;font-size:.7rem;margin-top:10px;}
+.stats-table th{color:var(--muted);border-bottom:1px solid var(--border);padding:5px 8px;text-align:left;white-space:nowrap;}
+.stats-table td{padding:4px 8px;border-bottom:1px solid var(--surface2);white-space:nowrap;}
+.error{color:var(--red);font-size:.72rem;margin-top:6px;display:none;}
+.error.show{display:block;}
+.loading{color:var(--muted);font-size:.72rem;margin-top:6px;display:none;}
+.loading.show{display:block;}
+.toggle-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;}
+.toggle{font-size:.65rem;padding:4px 10px;border-radius:12px;border:1px solid var(--border);background:var(--surface2);color:var(--muted);cursor:pointer;transition:all .15s;}
+.toggle.on{background:var(--accent);color:#000;border-color:var(--accent);}
+.divider{border:none;border-top:1px solid var(--border);margin:12px 0;}
+.tip{position:fixed;background:#1c2128;border:1px solid var(--border);border-radius:4px;padding:7px 10px;font-size:.7rem;pointer-events:none;display:none;z-index:100;line-height:1.7;white-space:nowrap;}
+</style>
+</head>
+<body>
+<h1>&#9654; Weather Threshold Chart</h1>
+<div class="sub">Days per year where temperature crosses a threshold · Open-Meteo + AviationWeather data</div>
+
+<div class="layout">
+<!-- LEFT PANEL -->
+<div>
+  <div class="panel" style="margin-bottom:12px">
+    <div class="panel-title">Add Station</div>
+    <label>ICAO Code or City Name</label>
+    <input type="text" id="stationInput" placeholder="KORD, Denver, 41.9,-87.9" onkeydown="if(event.key==='Enter')addStation()">
+    <div class="error" id="addError"></div>
+    <div class="loading" id="addLoading">Looking up station…</div>
+    <button class="btn-primary btn-full" onclick="addStation()">+ Add Station</button>
+    <div class="station-list" id="stationList"></div>
+  </div>
+
+  <div class="panel" style="margin-bottom:12px">
+    <div class="panel-title">Settings</div>
+
+    <label>Year Range</label>
+    <div class="row">
+      <input type="number" id="startYear" value="1984" min="1940" max="2024" placeholder="From">
+      <input type="number" id="endYear" value="2023" min="1941" max="2025" placeholder="To">
+    </div>
+
+    <label>Metric</label>
+    <select id="metric" onchange="onMetricChange()">
+      <option value="low_lte">Days low ≤ threshold (e.g. freezing)</option>
+      <option value="high_gte">Days high ≥ threshold (e.g. heat)</option>
+      <option value="low_gte">Days low ≥ threshold</option>
+      <option value="high_lte">Days high ≤ threshold</option>
+      <option value="precip_gte">Days precip ≥ threshold (in)</option>
+    </select>
+
+    <label id="threshLabel">Threshold (°F)</label>
+    <input type="number" id="threshold" value="32" step="0.01" placeholder="°F / in">
+
+    <label>Display as</label>
+    <select id="displayMode">
+      <option value="pct">% of days per year</option>
+      <option value="days">Day count per year</option>
+    </select>
+
+    <hr class="divider">
+
+    <div class="panel-title" style="margin-bottom:6px">Chart Options</div>
+    <div class="toggle-row">
+      <span class="toggle on" id="tog-raw" onclick="toggleOpt('raw')">Raw</span>
+      <span class="toggle on" id="tog-roll" onclick="toggleOpt('roll')">5-yr Avg</span>
+      <span class="toggle on" id="tog-trend" onclick="toggleOpt('trend')">Trend</span>
+      <span class="toggle on" id="tog-dots" onclick="toggleOpt('dots')">Dots</span>
+    </div>
+
+    <button id="fetchBtn" class="btn-primary btn-full" style="margin-top:12px" onclick="fetchAll()">&#9654; Fetch &amp; Draw</button>
+    <div id="fetchStatus"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">Quick Add</div>
+    <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:4px;">
+      <div id="quickBtns"></div>
+    </div>
+  </div>
+</div>
+
+<!-- RIGHT PANEL -->
+<div>
+  <div class="chart-wrap">
+    <div class="legend" id="legend"></div>
+    <svg id="chart" viewBox="0 0 760 320" preserveAspectRatio="xMidYMid meet"></svg>
+    <div style="color:var(--muted);font-size:.68rem;text-align:center;margin-top:6px;" id="chartSub"></div>
+  </div>
+  <div class="panel">
+    <div class="panel-title">Statistics</div>
+    <div style="overflow-x:auto"><table class="stats-table"><thead id="statsHead"></thead><tbody id="statsBody"></tbody></table></div>
+  </div>
+</div>
+</div>
+
+<div class="tip" id="tip"></div>
+
+<script>
+const PALETTE = ['#58a6ff','#3fb950','#f85149','#a371f7','#f0883e','#56d364','#ff7b72','#79c0ff','#d2a8ff','#ffa657','#7ee787','#ffa198'];
+let stations = []; // {id, name, lat, lon, color, hidden, data:{year:{total,count,val}}}
+let opts = {raw:true, roll:true, trend:true, dots:true};
+
+// ---- Station lookup ----
+// Embedded ICAO table to avoid CORS issues with AviationWeather.gov
+const ICAO_TABLE = {
+  KORD:{name:"Chicago O'Hare",lat:41.978,lon:-87.905},
+  KMDW:{name:"Chicago Midway",lat:41.786,lon:-87.752},
+  KMSP:{name:"Minneapolis",lat:44.882,lon:-93.222},
+  KIND:{name:"Indianapolis",lat:39.717,lon:-86.295},
+  KDEN:{name:"Denver",lat:39.856,lon:-104.673},
+  KRIC:{name:"Richmond VA",lat:37.505,lon:-77.320},
+  KBWI:{name:"Baltimore",lat:39.175,lon:-76.669},
+  KSLC:{name:"Salt Lake City",lat:40.788,lon:-111.978},
+  KSFO:{name:"San Francisco",lat:37.619,lon:-122.375},
+  KBNA:{name:"Nashville",lat:36.124,lon:-86.678},
+  KSTL:{name:"St. Louis",lat:38.748,lon:-90.370},
+  KPIT:{name:"Pittsburgh",lat:40.491,lon:-80.233},
+  KATL:{name:"Atlanta",lat:33.641,lon:-84.427},
+  KDFW:{name:"Dallas/Ft Worth",lat:32.896,lon:-97.038},
+  KLAX:{name:"Los Angeles",lat:33.943,lon:-118.408},
+  KJFK:{name:"New York JFK",lat:40.640,lon:-73.779},
+  KEWR:{name:"Newark",lat:40.692,lon:-74.168},
+  KLGA:{name:"New York LaGuardia",lat:40.777,lon:-73.873},
+  KBOS:{name:"Boston",lat:42.364,lon:-71.005},
+  KPHL:{name:"Philadelphia",lat:39.872,lon:-75.241},
+  KDCA:{name:"Washington DC",lat:38.852,lon:-77.038},
+  KIAD:{name:"Washington Dulles",lat:38.944,lon:-77.456},
+  KSEA:{name:"Seattle",lat:47.449,lon:-122.309},
+  KPDX:{name:"Portland OR",lat:45.589,lon:-122.598},
+  KPHX:{name:"Phoenix",lat:33.438,lon:-112.008},
+  KLAS:{name:"Las Vegas",lat:36.080,lon:-115.152},
+  KMCO:{name:"Orlando",lat:28.429,lon:-81.308},
+  KMIA:{name:"Miami",lat:25.796,lon:-80.287},
+  KTPA:{name:"Tampa",lat:27.976,lon:-82.533},
+  KIAH:{name:"Houston Intercontinental",lat:29.985,lon:-95.342},
+  KHOU:{name:"Houston Hobby",lat:29.645,lon:-95.279},
+  KAUS:{name:"Austin",lat:30.197,lon:-97.666},
+  KSAT:{name:"San Antonio",lat:29.534,lon:-98.470},
+  KELP:{name:"El Paso",lat:31.807,lon:-106.378},
+  KABQ:{name:"Albuquerque",lat:35.040,lon:-106.609},
+  KTUS:{name:"Tucson",lat:32.116,lon:-110.941},
+  KSAN:{name:"San Diego",lat:32.734,lon:-117.190},
+  KOAK:{name:"Oakland",lat:37.721,lon:-122.221},
+  KSJC:{name:"San Jose",lat:37.362,lon:-121.929},
+  KSMF:{name:"Sacramento",lat:38.696,lon:-121.591},
+  KMEM:{name:"Memphis",lat:35.042,lon:-89.977},
+  KBHM:{name:"Birmingham",lat:33.563,lon:-86.753},
+  KMSY:{name:"New Orleans",lat:29.993,lon:-90.258},
+  KJAX:{name:"Jacksonville",lat:30.494,lon:-81.688},
+  KCLT:{name:"Charlotte",lat:35.214,lon:-80.943},
+  KRDU:{name:"Raleigh-Durham",lat:35.878,lon:-78.788},
+  KCHS:{name:"Charleston SC",lat:32.899,lon:-80.041},
+  KCVG:{name:"Cincinnati",lat:39.048,lon:-84.667},
+  KCMH:{name:"Columbus OH",lat:39.998,lon:-82.892},
+  KCLE:{name:"Cleveland",lat:41.411,lon:-81.851},
+  KDTW:{name:"Detroit",lat:42.212,lon:-83.353},
+  KMKE:{name:"Milwaukee",lat:42.947,lon:-87.897},
+  KDSM:{name:"Des Moines",lat:41.534,lon:-93.663},
+  KOMA:{name:"Omaha",lat:41.303,lon:-95.894},
+  KMCI:{name:"Kansas City",lat:39.298,lon:-94.714},
+  KLIT:{name:"Little Rock",lat:34.729,lon:-92.224},
+  KTUL:{name:"Tulsa",lat:36.199,lon:-95.888},
+  KOKC:{name:"Oklahoma City",lat:35.393,lon:-97.601},
+  KICT:{name:"Wichita",lat:37.650,lon:-97.433},
+  KCOS:{name:"Colorado Springs",lat:38.806,lon:-104.701},
+  KBOI:{name:"Boise",lat:43.564,lon:-116.223},
+  KBZN:{name:"Bozeman",lat:45.778,lon:-111.153},
+  KGFK:{name:"Grand Forks",lat:47.949,lon:-97.177},
+  KFAR:{name:"Fargo",lat:46.921,lon:-96.816},
+  KBIS:{name:"Bismarck",lat:46.773,lon:-100.746},
+  KRAP:{name:"Rapid City",lat:44.045,lon:-103.057},
+  KSUX:{name:"Sioux Falls",lat:43.582,lon:-96.737},
+  KLNK:{name:"Lincoln NE",lat:40.851,lon:-96.759},
+  KSGF:{name:"Springfield MO",lat:37.246,lon:-93.389},
+  KBTV:{name:"Burlington VT",lat:44.472,lon:-73.153},
+  KPVD:{name:"Providence",lat:41.724,lon:-71.428},
+  KBDL:{name:"Hartford",lat:41.939,lon:-72.683},
+  KALB:{name:"Albany",lat:42.748,lon:-73.802},
+  KSYR:{name:"Syracuse",lat:43.111,lon:-76.106},
+  KBUF:{name:"Buffalo",lat:42.940,lon:-78.732},
+  KROC:{name:"Rochester NY",lat:43.119,lon:-77.672},
+  KABE:{name:"Allentown",lat:40.653,lon:-75.441},
+  KERI:{name:"Erie PA",lat:42.083,lon:-80.173},
+  KTOL:{name:"Toledo",lat:41.587,lon:-83.808},
+  KSBN:{name:"South Bend",lat:41.709,lon:-86.317},
+  KFWA:{name:"Fort Wayne",lat:40.978,lon:-85.195},
+  KEVV:{name:"Evansville",lat:38.037,lon:-87.532},
+  KSDF:{name:"Louisville",lat:38.174,lon:-85.736},
+  KLEX:{name:"Lexington",lat:38.036,lon:-84.606},
+  KCRW:{name:"Charleston WV",lat:38.373,lon:-81.593},
+  KBGR:{name:"Bangor",lat:44.808,lon:-68.828},
+  KPWM:{name:"Portland ME",lat:43.646,lon:-70.309},
+  KMHT:{name:"Manchester NH",lat:42.933,lon:-71.436},
+  KDAY:{name:"Dayton",lat:39.902,lon:-84.219},
+};
+
+async function lookupICAO(code) {
+  const key = code.toUpperCase();
+  if (ICAO_TABLE[key]) return { name: ICAO_TABLE[key].name, lat: ICAO_TABLE[key].lat, lon: ICAO_TABLE[key].lon };
+  throw new Error('Unknown ICAO code: ' + key + '. Try entering a city name or lat,lon instead.');
+}
+
+async function lookupCity(query) {
+  const r = await fetch(`https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=1&language=en&format=json`);
+  if (!r.ok) throw new Error('Geocoding failed');
+  const d = await r.json();
+  if (!d.results?.length) throw new Error('City not found: ' + query);
+  return { name: d.results[0].name + (d.results[0].admin1 ? ', '+d.results[0].admin1 : ''), lat: d.results[0].latitude, lon: d.results[0].longitude };
+}
+
+async function resolveStation(query) {
+  query = query.trim();
+  // lat,lon
+  const ll = query.match(/^(-?\d+\.?\d*)\s*,\s*(-?\d+\.?\d*)$/);
+  if (ll) return { name: `${ll[1]},${ll[2]}`, lat: parseFloat(ll[1]), lon: parseFloat(ll[2]) };
+  // ICAO (K + 3 letters, or 4 letters)
+  if (/^[A-Za-z]{4}$/.test(query)) return await lookupICAO(query);
+  // city name
+  return await lookupCity(query);
+}
+
+// ---- Fetch weather data ----
+const CACHE_VERSION = 2;
+function cacheKey(station, startYear, endYear) {
+  return `wx_v${CACHE_VERSION}_${station.lat.toFixed(3)}_${station.lon.toFixed(3)}_${startYear}_${endYear}`;
+}
+function cacheGet(key) {
+  try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch(e) { return null; }
+}
+function cacheSet(key, data) {
+  try { localStorage.setItem(key, JSON.stringify(data)); } catch(e) {
+    // storage full — clear oldest wx_ entries and retry
+    Object.keys(localStorage).filter(k=>k.startsWith('wx_v')).slice(0,20).forEach(k=>localStorage.removeItem(k));
+    try { localStorage.setItem(key, JSON.stringify(data)); } catch(e2) {}
+  }
+}
+
+async function fetchStationData(station, startYear, endYear) {
+  const key = cacheKey(station, startYear, endYear);
+  const cached = cacheGet(key);
+  if (cached) return cached;
+  const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${station.lat}&longitude=${station.lon}&start_date=${startYear}-01-01&end_date=${endYear}-12-31&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto`;
+  const r = await fetch(url);
+  const d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.reason || `HTTP ${r.status}`);
+  if (!d.daily?.time?.length) throw new Error('No data returned for this location/range');
+  cacheSet(key, d.daily);
+  return d.daily;
+}
+
+function processData(daily, startYear, endYear, metric, threshold) {
+  const byYear = {};
+  for (let y = startYear; y <= endYear; y++) byYear[y] = {total:0, count:0};
+  for (let i = 0; i < daily.time.length; i++) {
+    const yr = parseInt(daily.time[i].slice(0,4));
+    if (!byYear[yr]) continue;
+    const hi = daily.temperature_2m_max[i], lo = daily.temperature_2m_min[i];
+    const pr = daily.precipitation_sum ? daily.precipitation_sum[i] : null;
+    const isTemp = metric !== 'precip_gte';
+    if (isTemp && (hi == null || lo == null)) continue;
+    if (!isTemp && pr == null) continue;
+    byYear[yr].total++;
+    let hit = false;
+    if (metric === 'low_lte')   hit = lo <= threshold;
+    if (metric === 'high_gte')  hit = hi >= threshold;
+    if (metric === 'low_gte')   hit = lo >= threshold;
+    if (metric === 'high_lte')  hit = hi <= threshold;
+    if (metric === 'precip_gte') hit = pr >= threshold;
+    if (hit) byYear[yr].count++;
+  }
+  const result = {};
+  for (const y in byYear) {
+    const {total, count} = byYear[y];
+    result[y] = {total, count, val: total >= 300 ? count : null, pct: total >= 300 ? count/total*100 : null};
+  }
+  return result;
+}
+
+// ---- UI ----
+async function addStation() {
+  const q = document.getElementById('stationInput').value.trim();
+  if (!q) return;
+  const err = document.getElementById('addError');
+  const loading = document.getElementById('addLoading');
+  err.classList.remove('show');
+  loading.classList.add('show');
+  try {
+    const info = await resolveStation(q);
+    const color = PALETTE[stations.length % PALETTE.length];
+    stations.push({...info, id: Date.now(), color, hidden: false, data: null});
+    document.getElementById('stationInput').value = '';
+    renderStationList();
+  } catch(e) {
+    err.textContent = e.message;
+    err.classList.add('show');
+  } finally {
+    loading.classList.remove('show');
+  }
+}
+
+function onMetricChange() {
+  const m = document.getElementById('metric').value;
+  const lbl = document.getElementById('threshLabel');
+  const thr = document.getElementById('threshold');
+  if (m === 'precip_gte') {
+    lbl.textContent = 'Threshold (inches)';
+    if (parseFloat(thr.value) > 10) thr.value = '0.01';
+  } else {
+    lbl.textContent = 'Threshold (°F)';
+    if (parseFloat(thr.value) < 1) thr.value = '32';
+  }
+}
+
+function quickAdd(code) {
+  document.getElementById('stationInput').value = code;
+  addStation();
+}
+
+(function(){
+  var codes=['KORD','KMDW','KMSP','KIND','KDEN','KRIC','KBWI','KSLC','KSFO','KBNA','KSTL','KPIT'];
+  var el=document.getElementById('quickBtns');
+  el.style.cssText='display:flex;flex-wrap:wrap;gap:5px';
+  codes.forEach(function(s){
+    var b=document.createElement('button');
+    b.className='btn-secondary btn-sm';
+    b.textContent=s;
+    b.onclick=function(){quickAdd(s);};
+    el.appendChild(b);
+  });
+})();
+
+function removeStation(id) {
+  stations = stations.filter(s => s.id !== id);
+  renderStationList();
+  renderChart();
+}
+
+function toggleHide(id) {
+  const s = stations.find(s=>s.id===id);
+  if (s) s.hidden = !s.hidden;
+  renderStationList();
+  renderChart();
+}
+
+function changeColor(id) {
+  const s = stations.find(s=>s.id===id);
+  if (!s) return;
+  const idx = PALETTE.indexOf(s.color);
+  s.color = PALETTE[(idx+1)%PALETTE.length];
+  renderStationList();
+  renderChart();
+}
+
+function renderStationList() {
+  const list = document.getElementById('stationList');
+  list.innerHTML = '';
+  stations.forEach(s => {
+    const div = document.createElement('div');
+    div.className = 'station-item';
+    div.style.opacity = s.hidden ? '.4' : '1';
+    div.innerHTML = `
+      <div class="station-swatch" style="background:${s.color}" title="Click to change color" onclick="changeColor(${s.id})"></div>
+      <span class="station-name" title="${s.name}">${s.name}</span>
+      <span class="station-status" title="${s.fetchError||''}">${s.data ? '✓' : s.fetchError ? '⚠ Err' : '…'}</span>
+      <button class="btn-secondary btn-sm" onclick="toggleHide(${s.id})">${s.hidden?'Show':'Hide'}</button>
+      <button class="btn-danger btn-sm" onclick="removeStation(${s.id})">✕</button>`;
+    list.appendChild(div);
+  });
+}
+
+async function fetchAll() {
+  if (!stations.length) return;
+  const startYear = parseInt(document.getElementById('startYear').value);
+  const endYear = parseInt(document.getElementById('endYear').value);
+  const metric = document.getElementById('metric').value;
+  const threshold = parseFloat(document.getElementById('threshold').value);
+  const btn = document.getElementById('fetchBtn');
+  const status = document.getElementById('fetchStatus');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spinner"></span>Fetching…';
+
+  let lastFetched = 0;
+  for (let i = 0; i < stations.length; i++) {
+    const s = stations[i];
+    const key = cacheKey(s, startYear, endYear);
+    const fromCache = !!cacheGet(key);
+    status.textContent = `Station ${i+1}/${stations.length}: ${s.name}${fromCache ? ' (cached)' : ''}…`;
+    if (!fromCache && lastFetched > 0) {
+      const wait = 1200 - (Date.now() - lastFetched);
+      if (wait > 0) { status.textContent += ` waiting ${(wait/1000).toFixed(1)}s…`; await new Promise(r=>setTimeout(r,wait)); }
+    }
+    try {
+      const daily = await fetchStationData(s, startYear, endYear);
+      if (!fromCache) lastFetched = Date.now();
+      s.data = processData(daily, startYear, endYear, metric, threshold);
+      s.fetchError = null;
+    } catch(e) {
+      console.error(s.name, e);
+      lastFetched = Date.now();
+      s.data = null;
+      s.fetchError = e.message;
+    }
+    renderStationList();
+  }
+  renderChart();
+  renderStats();
+  btn.disabled = false;
+  btn.innerHTML = '&#9654; Fetch &amp; Draw';
+  const errs = stations.filter(s => s.fetchError);
+  status.textContent = errs.length ? errs.map(s => `⚠ ${s.name}: ${s.fetchError}`).join(' | ') : '';
+  if (errs.length) status.style.color = 'var(--red)';
+  else status.style.color = '';
+}
+
+// ---- Chart ----
+const ns = 'http://www.w3.org/2000/svg';
+function svgEl(tag, attrs, parent) {
+  const e = document.createElementNS(ns, tag);
+  Object.entries(attrs).forEach(([k,v]) => e.setAttribute(k,v));
+  if (parent) parent.appendChild(e); else document.getElementById('chart').appendChild(e);
+  return e;
+}
+
+function toggleOpt(key) {
+  opts[key] = !opts[key];
+  document.getElementById('tog-'+key).classList.toggle('on', opts[key]);
+  renderChart();
+}
+
+function linReg(pts) {
+  const n=pts.length, sx=pts.reduce((a,p)=>a+p.x,0), sy=pts.reduce((a,p)=>a+p.y,0),
+        sxy=pts.reduce((a,p)=>a+p.x*p.y,0), sxx=pts.reduce((a,p)=>a+p.x*p.x,0);
+  const m=(n*sxy-sx*sy)/(n*sxx-sx*sx), b=(sy-m*sx)/n;
+  return {m,b};
+}
+
+function renderChart() {
+  const svg = document.getElementById('chart');
+  svg.innerHTML = '';
+  const legend = document.getElementById('legend');
+  legend.innerHTML = '';
+
+  const startYear = parseInt(document.getElementById('startYear').value);
+  const endYear   = parseInt(document.getElementById('endYear').value);
+  const mode      = document.getElementById('displayMode').value;
+  const metric    = document.getElementById('metric').value;
+  const threshold = parseFloat(document.getElementById('threshold').value);
+  const years     = Array.from({length: endYear-startYear+1}, (_,i) => startYear+i);
+
+  const active = stations.filter(s => s.data && !s.hidden);
+  if (!active.length) {
+    document.getElementById('chartSub').textContent = 'Add stations and click Fetch & Draw';
+    return;
+  }
+
+  // Find value range
+  let allVals = [];
+  active.forEach(s => years.forEach(y => {
+    const v = mode==='pct' ? s.data[y]?.pct : s.data[y]?.count;
+    if (v != null) allVals.push(v);
+  }));
+  if (!allVals.length) return;
+
+  const W=760, H=320, pad={top:28,right:28,bottom:38,left:50};
+  const cW=W-pad.left-pad.right, cH=H-pad.top-pad.bottom;
+  const minV=0, maxV=Math.ceil(Math.max(...allVals)*1.1 / 5) * 5;
+
+  function xP(y)  { return pad.left + (y-startYear)/(Math.max(endYear-startYear,1))*cW; }
+  function yP(v)  { return pad.top  + cH - (v-minV)/(maxV-minV)*cH; }
+
+  // Grid
+  const steps = 6;
+  for (let i=0; i<=steps; i++) {
+    const v = minV + (maxV-minV)*i/steps;
+    const y = yP(v);
+    svgEl('line',{x1:pad.left,x2:W-pad.right,y1:y,y2:y,stroke:i===0?'#30363d':'#1f2428','stroke-width':i===0?1:0.6});
+    const lbl = svgEl('text',{x:pad.left-6,y:y+4,fill:'#8b949e','font-size':9,'text-anchor':'end','font-family':'monospace'});
+    lbl.textContent = mode==='pct' ? v.toFixed(1)+'%' : Math.round(v);
+  }
+
+  // X axis — smart tick spacing
+  const tickStep = years.length <= 20 ? 2 : years.length <= 40 ? 5 : 10;
+  years.filter(y => (y-startYear)%tickStep===0 || y===endYear).forEach(y => {
+    svgEl('text',{x:xP(y),y:H-pad.bottom+14,fill:'#8b949e','font-size':9,'text-anchor':'middle','font-family':'monospace'}).textContent=y;
+    if ((y-startYear)%10===0 && y!==startYear) {
+      svgEl('line',{x1:xP(y),x2:xP(y),y1:pad.top,y2:H-pad.bottom,stroke:'#30363d','stroke-width':1,'stroke-dasharray':'3,3'});
+    }
+  });
+
+  // Draw each station
+  active.forEach(s => {
+    const pts = years.map(y => ({ y, v: mode==='pct' ? s.data[y]?.pct : s.data[y]?.count }))
+                     .filter(p => p.v != null);
+    if (!pts.length) return;
+
+    const coords = pts.map(p => ({y:p.y, v:p.v, xi:xP(p.y), yi:yP(p.v)}));
+
+    // Raw line
+    if (opts.raw) {
+      const lp = `M${coords[0].xi},${coords[0].yi} `+coords.slice(1).map(c=>`L${c.xi},${c.yi}`).join(' ');
+      svgEl('path',{d:lp,stroke:s.color,'stroke-width':'1.3',fill:'none','stroke-opacity':'0.3','stroke-linejoin':'round'});
+    }
+
+    // 5-yr rolling avg
+    if (opts.roll) {
+      const roll = coords.map((_,i)=>{const w=coords.slice(Math.max(0,i-2),i+3); return {xi:coords[i].xi, yi:yP(w.reduce((a,c)=>a+c.v,0)/w.length)};});
+      const rp = `M${roll[0].xi},${roll[0].yi} `+roll.slice(1).map(c=>`L${c.xi},${c.yi}`).join(' ');
+      svgEl('path',{d:rp,stroke:s.color,'stroke-width':'2',fill:'none','stroke-linejoin':'round'});
+    }
+
+    // Trend line
+    if (opts.trend) {
+      const reg = linReg(pts.map(p=>({x:p.y,y:p.v})));
+      const ty1=reg.m*pts[0].y+reg.b, ty2=reg.m*pts[pts.length-1].y+reg.b;
+      svgEl('line',{x1:xP(pts[0].y),y1:yP(ty1),x2:xP(pts[pts.length-1].y),y2:yP(ty2),stroke:s.color,'stroke-width':'1.5','stroke-dasharray':'5,4'});
+    }
+
+    // Dots
+    if (opts.dots) {
+      const dotYears = coords.length > 30 ? coords.filter(c=>c.y%5===0||c.y===coords[0].y||c.y===coords[coords.length-1].y) : coords;
+      dotYears.forEach(c => {
+        const dot = svgEl('circle',{cx:c.xi,cy:c.yi,r:3.5,fill:s.color,stroke:'#0d1117','stroke-width':'1.5'});
+        dot.style.cursor='pointer';
+        const val = mode==='pct' ? c.v.toFixed(1)+'%' : c.v+' days';
+        dot.addEventListener('mouseenter', e => showTip(e, `${s.name}\n${c.y}: ${val}`));
+        dot.addEventListener('mouseleave', hideTip);
+      });
+    }
+
+    // Legend entry
+    const reg2 = linReg(pts.map(p=>({x:p.y,y:p.v})));
+    const trendStr = (reg2.m>0?'+':'')+reg2.m.toFixed(2)+(mode==='pct'?'%':' days')+'/yr';
+    const leg = document.createElement('div');
+    leg.className = 'leg';
+    leg.innerHTML = `<div class="leg-line" style="background:${s.color}"></div><span>${s.name}</span><span style="color:var(--muted);font-size:.65rem;margin-left:4px">${trendStr}</span>`;
+    leg.onclick = () => { s.hidden=true; renderStationList(); renderChart(); };
+    legend.appendChild(leg);
+  });
+
+  const metricLabel = {low_lte:`low ≤ ${threshold}°F`, high_gte:`high ≥ ${threshold}°F`, low_gte:`low ≥ ${threshold}°F`, high_lte:`high ≤ ${threshold}°F`, precip_gte:`precip ≥ ${threshold}"`}[document.getElementById('metric').value];
+  document.getElementById('chartSub').textContent = `Days where ${metricLabel} · ${startYear}–${endYear} · Source: Open-Meteo`;
+}
+
+function renderStats() {
+  const startYear = parseInt(document.getElementById('startYear').value);
+  const endYear   = parseInt(document.getElementById('endYear').value);
+  const mode      = document.getElementById('displayMode').value;
+  const years     = Array.from({length: endYear-startYear+1}, (_,i) => startYear+i);
+  const active    = stations.filter(s => s.data);
+
+  const thead = document.getElementById('statsHead');
+  const tbody = document.getElementById('statsBody');
+  thead.innerHTML = '';
+  tbody.innerHTML = '';
+
+  if (!active.length) return;
+
+  const hrow = document.createElement('tr');
+  hrow.innerHTML = '<th>Station</th><th>Period Avg</th><th>Peak Year</th><th>Mildest Year</th><th>First → Last</th><th>Δ Total</th><th>Trend/yr</th><th>Avg Days</th>';
+  thead.appendChild(hrow);
+
+  active.forEach(s => {
+    const pts = years.map(y=>({y, v:mode==='pct'?s.data[y]?.pct:s.data[y]?.count, d:s.data[y]?.count})).filter(p=>p.v!=null);
+    if (!pts.length) return;
+    const vals = pts.map(p=>p.v);
+    const avg = (vals.reduce((a,b)=>a+b,0)/vals.length);
+    const maxV=Math.max(...vals), minV=Math.min(...vals);
+    const maxY=pts[vals.indexOf(maxV)].y, minY=pts[vals.indexOf(minV)].y;
+    const reg = linReg(pts.map(p=>({x:p.y,y:p.v})));
+    const delta = pts[pts.length-1].v - pts[0].v;
+    const avgDays = Math.round(pts.map(p=>p.d).reduce((a,b)=>a+b,0)/pts.length);
+    const fmt = v => mode==='pct' ? v.toFixed(1)+'%' : Math.round(v)+'d';
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td style="color:${s.color};font-weight:bold">${s.name}</td>
+      <td>${fmt(avg)}</td>
+      <td>${maxY} (${fmt(maxV)})</td>
+      <td>${minY} (${fmt(minV)})</td>
+      <td>${pts[0].y}:${fmt(pts[0].v)} → ${pts[pts.length-1].y}:${fmt(pts[pts.length-1].v)}</td>
+      <td style="color:${delta<0?'var(--green)':'var(--red)'}">${delta>0?'+':''}${fmt(delta)}</td>
+      <td style="color:${reg.m<0?'var(--green)':'var(--red)'}">${reg.m>0?'+':''}${reg.m.toFixed(2)}${mode==='pct'?'%':'d'}/yr</td>
+      <td>${avgDays} days/yr</td>`;
+    tbody.appendChild(tr);
+  });
+}
+
+// ---- Tooltip ----
+const tip = document.getElementById('tip');
+function showTip(e, txt) { tip.style.display='block'; tip.innerHTML=txt.replace('\n','<br>'); moveTip(e); }
+function hideTip()        { tip.style.display='none'; }
+function moveTip(e)       { tip.style.left=(e.clientX+12)+'px'; tip.style.top=(e.clientY-10)+'px'; }
+document.addEventListener('mousemove', e => { if(tip.style.display!=='none') moveTip(e); });
+
+// ---- Init ----
+document.getElementById('chartSub').textContent = 'Add stations and click Fetch & Draw';
+</script>
+</body>
+</html>
