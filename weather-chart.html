@@ -135,6 +135,14 @@ button:hover{opacity:.85;}
       <div id="quickBtns"></div>
     </div>
   </div>
+
+  <div class="panel">
+    <div class="panel-title">Cache</div>
+    <div style="display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap">
+      <span id="cacheInfo" style="font-size:.68rem;color:var(--muted)"></span>
+      <button class="btn-danger btn-sm" onclick="clearCache()">Clear cache</button>
+    </div>
+  </div>
 </div>
 
 <!-- RIGHT PANEL -->
@@ -439,6 +447,19 @@ async function addStation() {
   }
 }
 
+function clearCache() {
+  const keys = Object.keys(localStorage).filter(k => k.startsWith('wx_v'));
+  keys.forEach(k => localStorage.removeItem(k));
+  updateCacheInfo();
+  alert(`Cleared ${keys.length} cached dataset${keys.length !== 1 ? 's' : ''}.`);
+}
+
+function updateCacheInfo() {
+  const keys = Object.keys(localStorage).filter(k => k.startsWith('wx_v'));
+  const el = document.getElementById('cacheInfo');
+  if (el) el.textContent = keys.length ? `${keys.length} dataset${keys.length !== 1 ? 's' : ''} cached` : 'No cache';
+}
+
 function onSourceChange() {
   const noaa = document.getElementById('dataSource').value === 'noaa';
   document.getElementById('noaaTokenWrap').style.display = noaa ? 'block' : 'none';
@@ -482,6 +503,7 @@ function quickAdd(code) {
     document.getElementById('dataSource').value = 'noaa';
     document.getElementById('noaaTokenWrap').style.display = 'block';
   }
+  updateCacheInfo();
 })();
 
 function removeStation(id) {
