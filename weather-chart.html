@@ -88,27 +88,42 @@ button:hover{opacity:.85;}
     </div>
 
     <label>Metric</label>
-    <select id="metric" onchange="onMetricChange()">
-      <option value="low_lte">Days low ≤ threshold (e.g. freezing)</option>
-      <option value="high_gte">Days high ≥ threshold (e.g. heat)</option>
-      <option value="low_gte">Days low ≥ threshold</option>
-      <option value="high_lte">Days high ≤ threshold</option>
-      <option value="precip_gte">Days precip ≥ threshold (in)</option>
-    </select>
+    <div id="thresholdMetrics">
+      <select id="metric" onchange="onMetricChange()">
+        <option value="low_lte">Days low ≤ threshold (e.g. freezing)</option>
+        <option value="high_gte">Days high ≥ threshold (e.g. heat)</option>
+        <option value="low_gte">Days low ≥ threshold</option>
+        <option value="high_lte">Days high ≤ threshold</option>
+        <option value="precip_gte">Days precip ≥ threshold (in)</option>
+      </select>
+    </div>
+    <div id="monthlyMetrics" style="display:none">
+      <select id="metricMonthly">
+        <option value="temp_anom">Annual temp anomaly (°F vs 1991–2020)</option>
+        <option value="monthly_hilo">Annual avg monthly high / low (°F)</option>
+        <option value="precip_anom">Annual precip anomaly (in vs 1991–2020)</option>
+      </select>
+    </div>
 
-    <label id="threshLabel">Threshold (°F)</label>
-    <input type="number" id="threshold" value="32" step="0.01" placeholder="°F / in">
+    <div id="thresholdWrap">
+      <label id="threshLabel">Threshold (°F)</label>
+      <input type="number" id="threshold" value="32" step="0.01" placeholder="°F / in">
+    </div>
 
-    <label>Display as</label>
-    <select id="displayMode">
-      <option value="pct">% of days per year</option>
-      <option value="days">Day count per year</option>
-    </select>
+    <div id="displayModeWrap">
+      <label>Display as</label>
+      <select id="displayMode">
+        <option value="pct">% of days per year</option>
+        <option value="days">Day count per year</option>
+      </select>
+    </div>
 
     <label>Data source</label>
     <select id="dataSource" onchange="onSourceChange()">
-      <option value="openmeteo">Open-Meteo (free, no key)</option>
-      <option value="noaa">NOAA CDO (token required)</option>
+      <option value="openmeteo">Open-Meteo (daily, free)</option>
+      <option value="noaa">NOAA CDO daily (token required)</option>
+      <option value="gsom">GHCN Monthly/GSOM (token required)</option>
+      <option value="nclim">nClimDiv bias-adjusted (token required)</option>
     </select>
     <div id="noaaTokenWrap" style="display:none;margin-top:4px">
       <input type="text" id="noaaToken" placeholder="Paste NOAA API token" style="font-size:.72rem;padding:4px 6px;width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);border-radius:4px;color:var(--fg)" oninput="localStorage.setItem('noaa_token',this.value)">
@@ -301,6 +316,153 @@ function cacheSet(key, data) {
   }
 }
 
+// ---- CAAG state codes (1-indexed alphabetical, 48 contiguous states) ----
+const CAAG_STATE = {
+  AL:'01',AZ:'02',AR:'03',CA:'04',CO:'05',CT:'06',DE:'07',FL:'08',GA:'09',
+  ID:'10',IL:'11',IN:'12',IA:'13',KS:'14',KY:'15',LA:'16',ME:'17',MD:'18',
+  MA:'19',MI:'20',MN:'21',MS:'22',MO:'23',MT:'24',NE:'25',NV:'26',NH:'27',
+  NJ:'28',NM:'29',NY:'30',NC:'31',ND:'32',OH:'33',OK:'34',OR:'35',PA:'36',
+  RI:'37',SC:'38',SD:'39',TN:'40',TX:'41',UT:'42',VT:'43',VA:'44',WA:'45',
+  WV:'46',WI:'47',WY:'48'
+};
+
+function getToken() {
+  const el = document.getElementById('noaaToken');
+  const t = (el?.value || localStorage.getItem('noaa_token') || '').trim();
+  if (el && !el.value && t) el.value = t;
+  return t;
+}
+
+function getMetric() {
+  const src = document.getElementById('dataSource').value;
+  if (src === 'gsom' || src === 'nclim') return document.getElementById('metricMonthly').value;
+  return document.getElementById('metric').value;
+}
+
+// ---- GSOM (GHCN Monthly) fetch ----
+async function fetchGSOM(station, startYear, endYear) {
+  const token = getToken();
+  if (!token) throw new Error('NOAA token required for GSOM');
+  const noaaStn = await findNOAAStation(station.lat, station.lon, token, startYear, endYear);
+  const sid = noaaStn.id;
+  const base = `data?datasetid=GSOM&stationid=${sid}&startdate=${startYear}-01-01&enddate=${endYear}-12-31&limit=1000&units=standard`;
+  const [rTmax, rTmin, rPrcp] = await Promise.all([
+    noaaGet(base + '&datatypeid=TMAX', token),
+    noaaGet(base + '&datatypeid=TMIN', token),
+    noaaGet(base + '&datatypeid=PRCP', token),
+  ]);
+  const byMonth = {};
+  for (const r of (rTmax.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].TMAX=r.value; }
+  for (const r of (rTmin.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].TMIN=r.value; }
+  for (const r of (rPrcp.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].PRCP=r.value; }
+  const time=[], tmax=[], tmin=[], prcp=[];
+  for (const [m, v] of Object.entries(byMonth).sort()) {
+    time.push(m); tmax.push(v.TMAX??null); tmin.push(v.TMIN??null); prcp.push(v.PRCP??null);
+  }
+  return {time, tmax, tmin, prcp, stationName: noaaStn.name};
+}
+
+// ---- nClimDiv fetch via CAAG API ----
+async function findNClimDivision(lat, lon, token) {
+  const pad = 2.5;
+  const ext = `${(lat-pad).toFixed(2)},${(lon-pad).toFixed(2)},${(lat+pad).toFixed(2)},${(lon+pad).toFixed(2)}`;
+  const d = await noaaGet(`locations?locationcategoryid=CLIM_DIV&extent=${ext}&limit=25`, token);
+  if (!d.results?.length) throw new Error('No climate division found — nClimDiv covers contiguous US only');
+  const loc = d.results[0];
+  // CDO CLIM_DIV IDs: "CLIM_DIV:ALCD1" or similar; name: "Alabama CD 1"
+  const m = loc.id.match(/([A-Z]{2})[^A-Z0-9]*(\d+)/i);
+  if (!m) throw new Error(`Unexpected CLIM_DIV ID format: ${loc.id}`);
+  const stateAbbr = m[1].toUpperCase();
+  const divNum = parseInt(m[2]);
+  const sc = CAAG_STATE[stateAbbr];
+  if (!sc) throw new Error(`State ${stateAbbr} not in CAAG (Alaska/Hawaii not supported)`);
+  return {caagId: sc + String(divNum).padStart(2,'0'), name: loc.name};
+}
+
+async function caagFetch(caagId, param, startYear, endYear) {
+  const url = `http://localhost:8744/caag/${caagId}/${param}/00/1/${startYear}/${endYear}`;
+  const r = await fetch(url);
+  const d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.reason || `CAAG error ${r.status}`);
+  return d.data || {};
+}
+
+async function fetchNClimDiv(station, startYear, endYear, metric) {
+  const token = getToken();
+  if (!token) throw new Error('NOAA token required to locate climate division');
+  const div = await findNClimDivision(station.lat, station.lon, token);
+  const result = {divisionName: div.name, caagId: div.caagId};
+  if (metric === 'monthly_hilo') {
+    const [tmaxData, tminData] = await Promise.all([caagFetch(div.caagId,'tmax',startYear,endYear), caagFetch(div.caagId,'tmin',startYear,endYear)]);
+    result.tmax = tmaxData; result.tmin = tminData;
+  } else if (metric === 'temp_anom') {
+    result.tavg = await caagFetch(div.caagId, 'tavg', startYear, endYear);
+  } else if (metric === 'precip_anom') {
+    result.pcp = await caagFetch(div.caagId, 'pcp', startYear, endYear);
+  }
+  return result;
+}
+
+// ---- Process monthly data into annual values ----
+function processMonthlyData(monthly, startYear, endYear, metric) {
+  const byYear = {};
+  for (let i = 0; i < monthly.time.length; i++) {
+    const yr = parseInt(monthly.time[i].slice(0,4));
+    if (!byYear[yr]) byYear[yr] = {tmax:[],tmin:[],prcp:[]};
+    if (monthly.tmax[i]!=null) byYear[yr].tmax.push(monthly.tmax[i]);
+    if (monthly.tmin[i]!=null) byYear[yr].tmin.push(monthly.tmin[i]);
+    if (monthly.prcp[i]!=null) byYear[yr].prcp.push(monthly.prcp[i]);
+  }
+  if (metric === 'monthly_hilo') {
+    const result = {};
+    for (let yr=startYear; yr<=endYear; yr++) {
+      const d = byYear[yr];
+      if (!d || d.tmax.length < 6) continue;
+      result[yr] = {hi: d.tmax.reduce((a,b)=>a+b,0)/d.tmax.length, lo: d.tmin.length>=6 ? d.tmin.reduce((a,b)=>a+b,0)/d.tmin.length : null};
+    }
+    return result;
+  }
+  const annualVals = {};
+  for (let yr=startYear; yr<=endYear; yr++) {
+    const d = byYear[yr]; if (!d) continue;
+    if (metric==='temp_anom' && d.tmax.length>=6)   annualVals[yr] = d.tmax.reduce((a,b)=>a+b,0)/d.tmax.length;
+    if (metric==='precip_anom' && d.prcp.length>=6) annualVals[yr] = d.prcp.reduce((a,b)=>a+b,0);
+  }
+  return _anomalyResult(annualVals, startYear, endYear);
+}
+
+function processNClimDivData(nclimData, startYear, endYear, metric) {
+  if (metric === 'monthly_hilo') {
+    const result = {};
+    for (let yr=startYear; yr<=endYear; yr++) {
+      const h = nclimData.tmax?.[yr], l = nclimData.tmin?.[yr];
+      if (h) result[yr] = {hi: parseFloat(h.value), lo: l ? parseFloat(l.value) : null};
+    }
+    return result;
+  }
+  const src = metric==='temp_anom' ? nclimData.tavg : nclimData.pcp;
+  if (!src) return {};
+  // Use CAAG anomaly field if present (requires base period in URL — we don't pass it, so compute manually)
+  const annualVals = {};
+  for (let yr=startYear; yr<=endYear; yr++) {
+    const d = src[yr]; if (!d) continue;
+    const v = parseFloat(d.value); if (!isNaN(v)) annualVals[yr] = v;
+  }
+  return _anomalyResult(annualVals, startYear, endYear);
+}
+
+function _anomalyResult(annualVals, startYear, endYear) {
+  const baseYrs = Object.keys(annualVals).map(Number).filter(y => y>=1991 && y<=2020);
+  const basis   = baseYrs.length >= 10 ? baseYrs : Object.keys(annualVals).map(Number);
+  const baseline = basis.reduce((a,y)=>a+annualVals[y],0)/basis.length;
+  const result = {};
+  for (let yr=startYear; yr<=endYear; yr++) {
+    if (annualVals[yr]==null) continue;
+    result[yr] = {val: annualVals[yr]-baseline, raw: annualVals[yr], baseline};
+  }
+  return result;
+}
+
 async function fetchStationData(station, startYear, endYear) {
   const src = document.getElementById('dataSource').value;
   const key = cacheKey(station, startYear, endYear, src);
@@ -388,10 +550,8 @@ async function findNOAAStation(lat, lon, token, startYear, endYear) {
 }
 
 async function fetchNOAA(station, startYear, endYear) {
-  const tokenEl = document.getElementById('noaaToken');
-  const token = (tokenEl.value || localStorage.getItem('noaa_token') || '').trim();
-  if (tokenEl && !tokenEl.value && token) tokenEl.value = token;
-  if (!token) throw new Error('Switch source to NOAA CDO and enter your token');
+  const token = getToken();
+  if (!token) throw new Error('Enter your NOAA token');
   // find nearest GHCND station
   const noaaStn = await findNOAAStation(station.lat, station.lon, token, startYear, endYear);
   const sid = noaaStn.id; // e.g. "GHCND:USW00094846"
@@ -506,9 +666,15 @@ function updateCacheInfo() {
 }
 
 function onSourceChange() {
-  const noaa = document.getElementById('dataSource').value === 'noaa';
-  document.getElementById('noaaTokenWrap').style.display = noaa ? 'block' : 'none';
-  localStorage.setItem('noaa_source', document.getElementById('dataSource').value);
+  const src = document.getElementById('dataSource').value;
+  const needsToken = src === 'noaa' || src === 'gsom' || src === 'nclim';
+  const isMonthly = src === 'gsom' || src === 'nclim';
+  document.getElementById('noaaTokenWrap').style.display = needsToken ? 'block' : 'none';
+  document.getElementById('thresholdMetrics').style.display = isMonthly ? 'none' : 'block';
+  document.getElementById('monthlyMetrics').style.display = isMonthly ? 'block' : 'none';
+  document.getElementById('thresholdWrap').style.display = isMonthly ? 'none' : 'block';
+  document.getElementById('displayModeWrap').style.display = isMonthly ? 'none' : 'block';
+  localStorage.setItem('noaa_source', src);
 }
 
 function onMetricChange() {
@@ -544,9 +710,9 @@ function quickAdd(code) {
   var savedToken = localStorage.getItem('noaa_token');
   var savedSource = localStorage.getItem('noaa_source');
   if (savedToken) document.getElementById('noaaToken').value = savedToken;
-  if (savedSource === 'noaa') {
-    document.getElementById('dataSource').value = 'noaa';
-    document.getElementById('noaaTokenWrap').style.display = 'block';
+  if (savedSource) {
+    document.getElementById('dataSource').value = savedSource;
+    onSourceChange();
   }
   updateCacheInfo();
 })();
@@ -594,7 +760,9 @@ async function fetchAll() {
   if (!stations.length) return;
   const startYear = parseInt(document.getElementById('startYear').value);
   const endYear = parseInt(document.getElementById('endYear').value);
-  const metric = document.getElementById('metric').value;
+  const src = document.getElementById('dataSource').value;
+  const isMonthly = src === 'gsom' || src === 'nclim';
+  const metric = getMetric();
   const threshold = parseFloat(document.getElementById('threshold').value);
   const btn = document.getElementById('fetchBtn');
   const status = document.getElementById('fetchStatus');
@@ -604,18 +772,33 @@ async function fetchAll() {
   let lastFetched = 0;
   for (let i = 0; i < stations.length; i++) {
     const s = stations[i];
-    const src = document.getElementById('dataSource').value;
     const key = cacheKey(s, startYear, endYear, src);
-    const fromCache = !!cacheGet(key);
+    const fromCache = !isMonthly && !!cacheGet(key);
     status.textContent = `Station ${i+1}/${stations.length}: ${s.name}${fromCache ? ' (cached)' : ''}…`;
-    if (!fromCache && lastFetched > 0) {
+    if (!fromCache && !isMonthly && lastFetched > 0) {
       const wait = 1200 - (Date.now() - lastFetched);
       if (wait > 0) { status.textContent += ` waiting ${(wait/1000).toFixed(1)}s…`; await new Promise(r=>setTimeout(r,wait)); }
     }
     try {
-      const daily = await fetchStationData(s, startYear, endYear);
-      if (!fromCache) lastFetched = Date.now();
-      s.data = processData(daily, startYear, endYear, metric, threshold);
+      if (isMonthly) {
+        let raw;
+        if (src === 'gsom') {
+          raw = await fetchGSOM(s, startYear, endYear);
+          s.data = processMonthlyData(raw, startYear, endYear, metric);
+        } else {
+          raw = await fetchNClimDiv(s, startYear, endYear, metric);
+          s.data = processNClimDivData(raw, startYear, endYear, metric);
+          if (raw.divisionName) s.name = raw.divisionName;
+        }
+        s.monthlyMode = metric === 'monthly_hilo' ? 'hilo' : 'anom';
+        s.monthlyMetric = metric;
+      } else {
+        const daily = await fetchStationData(s, startYear, endYear);
+        if (!fromCache) lastFetched = Date.now();
+        s.data = processData(daily, startYear, endYear, metric, threshold);
+        s.monthlyMode = null;
+        s.monthlyMetric = null;
+      }
       s.fetchError = null;
     } catch(e) {
       console.error(s.name, e);
@@ -633,6 +816,141 @@ async function fetchAll() {
   status.textContent = errs.length ? errs.map(s => `⚠ ${s.name}: ${s.fetchError}`).join(' | ') : '';
   if (errs.length) status.style.color = 'var(--red)';
   else status.style.color = '';
+}
+
+// ---- Monthly chart (anomaly bars + hi/lo lines) ----
+function renderMonthlyChart(active, metric) {
+  const svg = document.getElementById('chart');
+  svg.innerHTML = '';
+  const legend = document.getElementById('legend');
+  legend.innerHTML = '';
+  const startYear = parseInt(document.getElementById('startYear').value);
+  const endYear   = parseInt(document.getElementById('endYear').value);
+  const years     = Array.from({length: endYear-startYear+1}, (_,i) => startYear+i);
+  const isHilo    = metric === 'monthly_hilo';
+  const isPrecip  = metric === 'precip_anom';
+
+  let allVals = [];
+  active.forEach(s => years.forEach(y => {
+    if (isHilo) { if (s.data[y]?.hi!=null) allVals.push(s.data[y].hi); if (s.data[y]?.lo!=null) allVals.push(s.data[y].lo); }
+    else if (s.data[y]?.val!=null) allVals.push(s.data[y].val);
+  }));
+  if (!allVals.length) { document.getElementById('chartSub').textContent = 'No data'; return; }
+
+  const W=760, H=320, pad={top:28,right:28,bottom:38,left:52};
+  const cW=W-pad.left-pad.right, cH=H-pad.top-pad.bottom;
+
+  let minV, maxV;
+  if (isHilo) {
+    minV = Math.floor(Math.min(...allVals)-2); maxV = Math.ceil(Math.max(...allVals)+2);
+  } else {
+    const absMax = Math.ceil(Math.max(Math.abs(Math.min(...allVals)), Math.abs(Math.max(...allVals))) * 1.15 / 0.5) * 0.5;
+    minV = -absMax; maxV = absMax;
+  }
+
+  function xP(y) { return pad.left + (y-startYear)/(Math.max(endYear-startYear,1))*cW; }
+  function yP(v) { return pad.top  + cH - (v-minV)/(maxV-minV)*cH; }
+
+  // Grid + Y labels
+  const steps = 6;
+  for (let i=0; i<=steps; i++) {
+    const v = minV+(maxV-minV)*i/steps, yy = yP(v);
+    const isZero = !isHilo && Math.abs(v) < (maxV-minV)/steps*0.4;
+    svgEl('line',{x1:pad.left,x2:W-pad.right,y1:yy,y2:yy,stroke:isZero?'#8b949e':'#1f2428','stroke-width':isZero?1.5:0.6});
+    const lbl = svgEl('text',{x:pad.left-6,y:yy+4,fill:'#8b949e','font-size':9,'text-anchor':'end','font-family':'monospace'});
+    if (isHilo) lbl.textContent = Math.round(v)+'°F';
+    else lbl.textContent = (v>0?'+':'')+v.toFixed(isPrecip?2:1)+(isPrecip?'"':'°F');
+  }
+  if (!isHilo) {
+    const zy = yP(0);
+    svgEl('line',{x1:pad.left,x2:W-pad.right,y1:zy,y2:zy,stroke:'#8b949e','stroke-width':1.5});
+  }
+
+  // X axis ticks
+  const tickStep = years.length<=20?2:years.length<=40?5:10;
+  years.filter(y=>(y-startYear)%tickStep===0||y===endYear).forEach(y=>{
+    svgEl('text',{x:xP(y),y:H-pad.bottom+14,fill:'#8b949e','font-size':9,'text-anchor':'middle','font-family':'monospace'}).textContent=y;
+    if ((y-startYear)%10===0&&y!==startYear)
+      svgEl('line',{x1:xP(y),x2:xP(y),y1:pad.top,y2:H-pad.bottom,stroke:'#30363d','stroke-width':1,'stroke-dasharray':'3,3'});
+  });
+
+  active.forEach(s => {
+    if (isHilo) {
+      function drawMLine(valKey, opacity) {
+        const pts = years.map(y=>({y,v:s.data[y]?.[valKey]})).filter(p=>p.v!=null);
+        if (pts.length<2) return;
+        const coords = pts.map(p=>({y:p.y,v:p.v,xi:xP(p.y),yi:yP(p.v)}));
+        if (opts.raw) {
+          const lp=`M${coords[0].xi},${coords[0].yi} `+coords.slice(1).map(c=>`L${c.xi},${c.yi}`).join(' ');
+          svgEl('path',{d:lp,stroke:s.color,'stroke-width':'1.2',fill:'none','stroke-opacity':String(opacity*0.35),'stroke-linejoin':'round'});
+        }
+        if (opts.roll) {
+          const roll=coords.map((_,i)=>{const w=coords.slice(Math.max(0,i-2),i+3); return {xi:coords[i].xi,yi:yP(w.reduce((a,c)=>a+c.v,0)/w.length)};});
+          const rp=`M${roll[0].xi},${roll[0].yi} `+roll.slice(1).map(c=>`L${c.xi},${c.yi}`).join(' ');
+          svgEl('path',{d:rp,stroke:s.color,'stroke-width':'2',fill:'none','stroke-opacity':String(opacity),'stroke-linejoin':'round'});
+        }
+        if (opts.trend) {
+          const reg=linReg(pts.map(p=>({x:p.y,y:p.v})));
+          const ty1=reg.m*pts[0].y+reg.b, ty2=reg.m*pts[pts.length-1].y+reg.b;
+          svgEl('line',{x1:xP(pts[0].y),y1:yP(ty1),x2:xP(pts[pts.length-1].y),y2:yP(ty2),stroke:s.color,'stroke-width':'1.2','stroke-dasharray':'5,4','stroke-opacity':String(opacity)});
+        }
+        if (opts.dots) {
+          const dotC = coords.length>30?coords.filter(c=>c.y%5===0||c.y===coords[0].y||c.y===coords[coords.length-1].y):coords;
+          dotC.forEach(c=>{
+            const dot=svgEl('circle',{cx:c.xi,cy:c.yi,r:3,fill:s.color,stroke:'#0d1117','stroke-width':'1.2','opacity':String(opacity)});
+            dot.style.cursor='pointer';
+            dot.addEventListener('mouseenter',e=>showTip(e,`${s.name}\n${c.y}: ${c.v.toFixed(1)}°F`));
+            dot.addEventListener('mouseleave',hideTip);
+          });
+        }
+      }
+      drawMLine('hi', 1.0);
+      drawMLine('lo', 0.55);
+      const leg=document.createElement('div'); leg.className='leg';
+      leg.innerHTML=`<div class="leg-line" style="background:${s.color}"></div><span>${s.name}</span><span style="color:var(--muted);font-size:.65rem;margin-left:4px">high / low</span>`;
+      leg.onclick=()=>{s.hidden=true;renderStationList();renderChart();};
+      legend.appendChild(leg);
+    } else {
+      // Anomaly bar chart
+      const barW = Math.max(1.5, cW/years.length*0.75);
+      const zy = yP(0);
+      const pts = [];
+      years.forEach(y=>{
+        const val=s.data[y]?.val; if(val==null)return;
+        const xi=xP(y), yi=yP(val);
+        const barColor=val>=0?'#f85149':'#58a6ff';
+        const barH=Math.abs(yi-zy), barY=val>=0?yi:zy;
+        const rect=svgEl('rect',{x:xi-barW/2,y:barY,width:barW,height:Math.max(barH,0.5),fill:barColor,opacity:'0.7'});
+        rect.style.cursor='pointer';
+        const unit=isPrecip?'"':'°F';
+        rect.addEventListener('mouseenter',e=>showTip(e,`${s.name}\n${y}: ${val>0?'+':''}${val.toFixed(isPrecip?2:1)}${unit}`));
+        rect.addEventListener('mouseleave',hideTip);
+        pts.push({y,v:val});
+      });
+      if (opts.trend && pts.length>=2) {
+        const reg=linReg(pts.map(p=>({x:p.y,y:p.v})));
+        const ty1=reg.m*pts[0].y+reg.b, ty2=reg.m*pts[pts.length-1].y+reg.b;
+        svgEl('line',{x1:xP(pts[0].y),y1:yP(ty1),x2:xP(pts[pts.length-1].y),y2:yP(ty2),stroke:s.color,'stroke-width':'1.8','stroke-dasharray':'5,4'});
+      }
+      if (pts.length>=2) {
+        const reg=linReg(pts.map(p=>({x:p.y,y:p.v})));
+        const trendStr=(reg.m>0?'+':'')+reg.m.toFixed(isPrecip?3:2)+(isPrecip?'in':' °F')+'/yr';
+        const leg=document.createElement('div'); leg.className='leg';
+        leg.innerHTML=`<div class="leg-line" style="background:${s.color}"></div><span>${s.name}</span><span style="color:var(--muted);font-size:.65rem;margin-left:4px">${trendStr}</span>`;
+        leg.onclick=()=>{s.hidden=true;renderStationList();renderChart();};
+        legend.appendChild(leg);
+      }
+    }
+  });
+
+  const metricLabel = {
+    temp_anom:'Annual avg temp anomaly (°F vs 1991–2020)',
+    monthly_hilo:'Annual avg monthly high / low (°F)',
+    precip_anom:'Annual precip anomaly (in vs 1991–2020)'
+  }[metric] || metric;
+  const src = document.getElementById('dataSource').value;
+  const srcLabel = {gsom:'GHCN Monthly/GSOM', nclim:'nClimDiv'}[src] || src;
+  document.getElementById('chartSub').textContent = `${metricLabel} · ${startYear}–${endYear} · Source: ${srcLabel}`;
 }
 
 // ---- Chart ----
@@ -658,6 +976,12 @@ function linReg(pts) {
 }
 
 function renderChart() {
+  const active = stations.filter(s => s.data && !s.hidden);
+  if (active.length && active[0].monthlyMode) {
+    renderMonthlyChart(active, active[0].monthlyMetric || getMetric());
+    return;
+  }
+
   const svg = document.getElementById('chart');
   svg.innerHTML = '';
   const legend = document.getElementById('legend');

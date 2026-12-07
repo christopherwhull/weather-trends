@@ -14,6 +14,7 @@ import json, time, sys, os, hashlib, re
 from datetime import date, timedelta
 
 NOAA_BASE = "https://www.ncdc.noaa.gov/cdo-web/api/v2"
+CAAG_BASE = "https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/divisional/time-series"
 CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "noaa_cache")
 os.makedirs(CACHE_DIR, exist_ok=True)
 
@@ -54,6 +55,38 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        # ---- CAAG (nClimDiv) route — no token required, all responses cached ----
+        if parsed.path.startswith("/caag/"):
+            caag_path = parsed.path[len("/caag/"):]
+            caag_url = f"{CAAG_BASE}/{caag_path}.json"
+            cache_file = _cache_path(caag_url)
+            if os.path.exists(cache_file):
+                with open(cache_file, "rb") as f:
+                    data = f.read()
+                log(f"→ CACHE {caag_url}\n  ✓ {len(data)}B  (disk)")
+                self._send_json(200, data, cache_hit=True)
+                return
+            log(f"→ GET {caag_url}")
+            t0 = time.time()
+            try:
+                req = Request(caag_url, headers={"User-Agent": "weather-chart-local/1.0"})
+                with urlopen(req, timeout=30) as resp:
+                    data = resp.read()
+                elapsed = time.time() - t0
+                log(f"  ✓ {len(data)}B  {elapsed:.2f}s  (cached)")
+                with open(cache_file, "wb") as f:
+                    f.write(data)
+                self._send_json(200, data)
+            except HTTPError as e:
+                body = e.read()
+                log(f"  ✗ HTTP {e.code}  {body[:200]}")
+                self._send_json(e.code, body)
+            except Exception as e:
+                log(f"  ✗ ERROR {e}")
+                self._json_error(502, str(e))
+            return
+
+        # ---- NOAA CDO route ----
         qs = parse_qs(parsed.query, keep_blank_values=True)
         token = qs.pop("token", [None])[0]
         if not token:
