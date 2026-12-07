@@ -329,17 +329,30 @@ async function noaaGet(path, token) {
 }
 
 async function findNOAAStation(lat, lon, token) {
-  const pad = 0.4;
+  const pad = 0.6;
   const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
-  const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=25`, token);
+  const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=100`, token);
   if (!d.results?.length) throw new Error('No NOAA GHCND station found near this location');
-  // pick closest by great-circle distance
   function dist(s) {
     const dLat = (s.latitude - lat) * Math.PI/180;
     const dLon = (s.longitude - lon) * Math.PI/180;
     return Math.sqrt(dLat*dLat + dLon*dLon);
   }
-  return d.results.sort((a,b) => dist(a)-dist(b))[0];
+  // Station type priority: USW (official NWS/airport) > USC (cooperative) > others
+  function typePriority(s) {
+    const id = s.id || '';
+    if (id.includes(':USW')) return 0;
+    if (id.includes(':USC')) return 1;
+    return 2;
+  }
+  const sorted = d.results.sort((a, b) => {
+    const tp = typePriority(a) - typePriority(b);
+    if (tp !== 0) return tp;
+    return dist(a) - dist(b);
+  });
+  const chosen = sorted[0];
+  console.log('NOAA station selected:', chosen.id, chosen.name, `(${dist(chosen).toFixed(4)} deg away)`);
+  return chosen;
 }
 
 async function fetchNOAA(station, startYear, endYear) {
