@@ -442,6 +442,7 @@ async function addStation() {
 function onSourceChange() {
   const noaa = document.getElementById('dataSource').value === 'noaa';
   document.getElementById('noaaTokenWrap').style.display = noaa ? 'block' : 'none';
+  localStorage.setItem('noaa_source', document.getElementById('dataSource').value);
 }
 
 function onMetricChange() {
@@ -473,9 +474,14 @@ function quickAdd(code) {
     b.onclick=function(){quickAdd(s);};
     el.appendChild(b);
   });
-  // restore saved NOAA token
-  var saved = localStorage.getItem('noaa_token');
-  if (saved) document.getElementById('noaaToken').value = saved;
+  // restore saved NOAA token and source
+  var savedToken = localStorage.getItem('noaa_token');
+  var savedSource = localStorage.getItem('noaa_source');
+  if (savedToken) document.getElementById('noaaToken').value = savedToken;
+  if (savedSource === 'noaa') {
+    document.getElementById('dataSource').value = 'noaa';
+    document.getElementById('noaaTokenWrap').style.display = 'block';
+  }
 })();
 
 function removeStation(id) {
