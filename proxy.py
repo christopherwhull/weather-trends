@@ -5,15 +5,18 @@ with the token passed as a query param (?token=...) converted to a header.
 """
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.request import urlopen, Request
-from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+from urllib.parse import urlparse, parse_qs, urlencode
 from urllib.error import HTTPError
-import json
+import json, time, sys
 
 NOAA_BASE = "https://www.ncdc.noaa.gov/cdo-web/api/v2"
 
+def log(msg):
+    print(msg, flush=True)
+
 class ProxyHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        pass  # silence access log
+        pass  # handled manually
 
     def do_OPTIONS(self):
         self.send_response(200)
@@ -33,17 +36,24 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self._json_error(400, "Missing token param")
             return
 
-        # rebuild query without token
         new_qs = {k: v[0] for k, v in qs.items()}
-        noaa_path = parsed.path[len("/noaa"):]  # strip /noaa prefix
+        noaa_path = parsed.path[len("/noaa"):]
         noaa_url = NOAA_BASE + noaa_path
         if new_qs:
             noaa_url += "?" + urlencode(new_qs)
 
+        log(f"→ GET {noaa_url}")
+        t0 = time.time()
         try:
             req = Request(noaa_url, headers={"token": token})
             with urlopen(req, timeout=30) as resp:
                 data = resp.read()
+            elapsed = time.time() - t0
+            try:
+                count = len(json.loads(data).get("results", []))
+                log(f"  ✓ {len(data)}B  {count} results  {elapsed:.2f}s")
+            except Exception:
+                log(f"  ✓ {len(data)}B  {elapsed:.2f}s")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self._cors()
@@ -51,12 +61,16 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
         except HTTPError as e:
             body = e.read()
+            elapsed = time.time() - t0
+            log(f"  ✗ HTTP {e.code}  {elapsed:.2f}s  {body[:200]}")
             self.send_response(e.code)
             self.send_header("Content-Type", "application/json")
             self._cors()
             self.end_headers()
             self.wfile.write(body)
         except Exception as e:
+            elapsed = time.time() - t0
+            log(f"  ✗ ERROR {e}  {elapsed:.2f}s")
             self._json_error(502, str(e))
 
     def _cors(self):
@@ -73,5 +87,6 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     server = HTTPServer(("localhost", 8744), ProxyHandler)
-    print("NOAA proxy running on http://localhost:8744")
+    log("NOAA proxy running on http://localhost:8744")
+    log("Waiting for requests...\n")
     server.serve_forever()
