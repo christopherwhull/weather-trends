@@ -402,11 +402,21 @@ async function fetchNOAA(station, startYear, endYear) {
   let emptyStreak = 0;
   for (let yr = startYear; yr <= endYear; yr++) {
     const base = `data?datasetid=GHCND&stationid=${sid}&startdate=${yr}-01-01&enddate=${yr}-12-31&limit=400&units=standard`;
-    const [dTmax, dTmin, dPrcp] = await Promise.all([
-      noaaGet(base + '&datatypeid=TMAX', token),
-      noaaGet(base + '&datatypeid=TMIN', token),
-      noaaGet(base + '&datatypeid=PRCP', token),
+    // Use raw fetch to read X-Cache header from proxy; skip rate-limit delay if all 3 were cached
+    async function noaaGetWithMeta(path) {
+      const sep = path.includes('?') ? '&' : '?';
+      const url = 'http://localhost:8744/noaa/' + path + sep + 'token=' + encodeURIComponent(token);
+      const r = await fetch(url);
+      const d = await r.json();
+      if (!r.ok || d.error) throw new Error(d.reason || `NOAA API error ${r.status}`);
+      return {data: d, cached: r.headers.get('X-Cache') === 'HIT'};
+    }
+    const [rTmax, rTmin, rPrcp] = await Promise.all([
+      noaaGetWithMeta(base + '&datatypeid=TMAX'),
+      noaaGetWithMeta(base + '&datatypeid=TMIN'),
+      noaaGetWithMeta(base + '&datatypeid=PRCP'),
     ]);
+    const [dTmax, dTmin, dPrcp] = [rTmax.data, rTmin.data, rPrcp.data];
     const anyResults = dTmax.results?.length || dTmin.results?.length || dPrcp.results?.length;
     if (!anyResults) { emptyStreak++; if (emptyStreak >= 3) break; continue; }
     emptyStreak = 0;
@@ -420,8 +430,10 @@ async function fetchNOAA(station, startYear, endYear) {
       tmin.push(vals.TMIN != null ? vals.TMIN : null);
       prcp.push(vals.PRCP != null ? vals.PRCP / 100 : 0); // NOAA omits zero-rain days; treat missing as 0
     }
-    // 3 parallel requests count as 3 against the 5 req/sec limit; wait before next year
-    await new Promise(r => setTimeout(r, 660));
+    // Skip rate-limit delay when all 3 came from proxy disk cache
+    if (!(rTmax.cached && rTmin.cached && rPrcp.cached)) {
+      await new Promise(r => setTimeout(r, 660));
+    }
   }
   if (!time.length) throw new Error('No data returned from NOAA for this station/range');
   return {time, temperature_2m_max: tmax, temperature_2m_min: tmin, precipitation_sum: prcp};

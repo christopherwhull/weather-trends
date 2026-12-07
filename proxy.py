@@ -78,7 +78,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 log(f"→ CACHE {noaa_url}\n  ✓ {len(data)}B  {count} results  (disk)")
             except Exception:
                 log(f"→ CACHE {noaa_url}\n  ✓ {len(data)}B  (disk)")
-            self._send_json(200, data)
+            self._send_json(200, data, cache_hit=True)
             return
 
         log(f"→ GET {noaa_url}")
@@ -108,9 +108,10 @@ class ProxyHandler(BaseHTTPRequestHandler):
             log(f"  ✗ ERROR {e}  {elapsed:.2f}s")
             self._json_error(502, str(e))
 
-    def _send_json(self, code, data: bytes):
+    def _send_json(self, code, data: bytes, cache_hit=False):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self.send_header("X-Cache", "HIT" if cache_hit else "MISS")
         self._cors()
         self.end_headers()
         self.wfile.write(data)
@@ -118,6 +119,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Expose-Headers", "X-Cache")
 
     def _json_error(self, code, msg):
         self._send_json(code, json.dumps({"error": True, "reason": msg}).encode())
