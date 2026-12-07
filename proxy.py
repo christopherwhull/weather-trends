@@ -11,7 +11,7 @@ from urllib.request import urlopen, Request
 from urllib.parse import urlparse, parse_qs, urlencode
 from urllib.error import HTTPError
 import json, time, sys, os, hashlib, re
-from datetime import date, timedelta
+from datetime import date, timedelta, datetime, timezone
 
 NOAA_BASE = "https://www.ncdc.noaa.gov/cdo-web/api/v2"
 CAAG_BASE = "https://www.ncei.noaa.gov/access/monitoring/climate-at-a-glance/divisional/time-series"
@@ -19,6 +19,17 @@ CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "noaa_cache
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 CUTOFF = date.today() - timedelta(days=365)
+
+def _now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+def _rate(nbytes, elapsed):
+    if elapsed <= 0 or nbytes == 0:
+        return ""
+    kb = nbytes / 1024
+    if elapsed < 0.001:
+        return ""
+    return f"{kb/elapsed:,.0f} KB/s"
 
 def log(msg):
     print(msg, flush=True)
@@ -65,20 +76,29 @@ class ProxyHandler(BaseHTTPRequestHandler):
             if os.path.exists(cache_file):
                 with open(cache_file, "rb") as f:
                     data = f.read()
-                log(f"→ CACHE {caag_url}\n  ✓ {len(data)}B  (disk)")
+                t_send = time.time()
                 self._send_json(200, data, cache_hit=True)
+                send_elapsed = time.time() - t_send
+                log(f"[{_now()}] CAAG CACHE HIT\n"
+                    f"  URL    {caag_url}\n"
+                    f"  Size   {len(data):,}B  Client↑ {_rate(len(data), send_elapsed)}")
                 return
-            log(f"→ GET {caag_url}")
+            log(f"[{_now()}] CAAG GET\n  URL    {caag_url}")
             t0 = time.time()
             try:
                 req = Request(caag_url, headers={"User-Agent": "weather-chart-local/1.0"})
                 with urlopen(req, timeout=30) as resp:
                     data = resp.read()
-                elapsed = time.time() - t0
-                log(f"  ✓ {len(data)}B  {elapsed:.2f}s  (cached)")
+                fetch_elapsed = time.time() - t0
                 with open(cache_file, "wb") as f:
                     f.write(data)
+                t_send = time.time()
                 self._send_json(200, data)
+                send_elapsed = time.time() - t_send
+                log(f"  ✓ Size {len(data):,}B  "
+                    f"Server↓ {_rate(len(data), fetch_elapsed)}  "
+                    f"Client↑ {_rate(len(data), send_elapsed)}  "
+                    f"Fetch {fetch_elapsed:.2f}s  (→ disk cache)")
             except HTTPError as e:
                 body = e.read()
                 log(f"  ✗ HTTP {e.code}  {body[:200]}")
@@ -110,29 +130,42 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 data = f.read()
             try:
                 count = len(json.loads(data).get("results", []))
-                log(f"→ CACHE {noaa_url}\n  ✓ {len(data)}B  {count} results  (disk)")
+                results_tag = f"  {count} results"
             except Exception:
-                log(f"→ CACHE {noaa_url}\n  ✓ {len(data)}B  (disk)")
+                results_tag = ""
+            t_send = time.time()
             self._send_json(200, data, cache_hit=True)
+            send_elapsed = time.time() - t_send
+            log(f"[{_now()}] NOAA CACHE HIT\n"
+                f"  URL    {noaa_url}\n"
+                f"  Size   {len(data):,}B{results_tag}  Client↑ {_rate(len(data), send_elapsed)}")
             return
 
-        log(f"→ GET {noaa_url}")
+        log(f"[{_now()}] NOAA GET\n  URL    {noaa_url}")
         t0 = time.time()
         try:
             req = Request(noaa_url, headers={"token": token})
             with urlopen(req, timeout=30) as resp:
                 data = resp.read()
-            elapsed = time.time() - t0
+            fetch_elapsed = time.time() - t0
             try:
                 count = len(json.loads(data).get("results", []))
-                cached_tag = " (cached)" if cacheable else ""
-                log(f"  ✓ {len(data)}B  {count} results  {elapsed:.2f}s{cached_tag}")
+                results_tag = f"  {count} results"
             except Exception:
-                log(f"  ✓ {len(data)}B  {elapsed:.2f}s")
+                results_tag = ""
             if cacheable and cache_file:
                 with open(cache_file, "wb") as f:
                     f.write(data)
+                cache_tag = "  (→ disk cache)"
+            else:
+                cache_tag = ""
+            t_send = time.time()
             self._send_json(200, data)
+            send_elapsed = time.time() - t_send
+            log(f"  ✓ Size {len(data):,}B{results_tag}  "
+                f"Server↓ {_rate(len(data), fetch_elapsed)}  "
+                f"Client↑ {_rate(len(data), send_elapsed)}  "
+                f"Fetch {fetch_elapsed:.2f}s{cache_tag}")
         except HTTPError as e:
             body = e.read()
             elapsed = time.time() - t0
