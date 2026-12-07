@@ -340,21 +340,27 @@ function getMetric() {
 }
 
 // ---- GSOM (GHCN Monthly) fetch ----
+// GSOM CDO limit: max 10 years per request → chunk by decade
 async function fetchGSOM(station, startYear, endYear) {
   const token = getToken();
   if (!token) throw new Error('NOAA token required for GSOM');
   const noaaStn = await findNOAAStation(station.lat, station.lon, token, startYear, endYear);
   const sid = noaaStn.id;
-  const base = `data?datasetid=GSOM&stationid=${sid}&startdate=${startYear}-01-01&enddate=${endYear}-12-31&limit=1000&units=standard`;
-  const [rTmax, rTmin, rPrcp] = await Promise.all([
-    noaaGet(base + '&datatypeid=TMAX', token),
-    noaaGet(base + '&datatypeid=TMIN', token),
-    noaaGet(base + '&datatypeid=PRCP', token),
-  ]);
   const byMonth = {};
-  for (const r of (rTmax.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].TMAX=r.value; }
-  for (const r of (rTmin.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].TMIN=r.value; }
-  for (const r of (rPrcp.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].PRCP=r.value; }
+  const CHUNK = 10;
+  for (let chunkStart = startYear; chunkStart <= endYear; chunkStart += CHUNK) {
+    const chunkEnd = Math.min(chunkStart + CHUNK - 1, endYear);
+    const base = `data?datasetid=GSOM&stationid=${sid}&startdate=${chunkStart}-01-01&enddate=${chunkEnd}-12-31&limit=1000&units=standard`;
+    const [rTmax, rTmin, rPrcp] = await Promise.all([
+      noaaGet(base + '&datatypeid=TMAX', token),
+      noaaGet(base + '&datatypeid=TMIN', token),
+      noaaGet(base + '&datatypeid=PRCP', token),
+    ]);
+    for (const r of (rTmax.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].TMAX=r.value; }
+    for (const r of (rTmin.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].TMIN=r.value; }
+    for (const r of (rPrcp.results||[])) { const m=r.date.slice(0,7); if(!byMonth[m])byMonth[m]={}; byMonth[m].PRCP=r.value; }
+    if (chunkStart + CHUNK <= endYear) await new Promise(r => setTimeout(r, 660));
+  }
   const time=[], tmax=[], tmin=[], prcp=[];
   for (const [m, v] of Object.entries(byMonth).sort()) {
     time.push(m); tmax.push(v.TMAX??null); tmin.push(v.TMIN??null); prcp.push(v.PRCP??null);
@@ -363,28 +369,73 @@ async function fetchGSOM(station, startYear, endYear) {
 }
 
 // ---- nClimDiv fetch via CAAG API ----
-async function findNClimDivision(lat, lon, token) {
-  const pad = 2.5;
-  const ext = `${(lat-pad).toFixed(2)},${(lon-pad).toFixed(2)},${(lat+pad).toFixed(2)},${(lon+pad).toFixed(2)}`;
-  const d = await noaaGet(`locations?locationcategoryid=CLIM_DIV&extent=${ext}&limit=25`, token);
-  if (!d.results?.length) throw new Error('No climate division found — nClimDiv covers contiguous US only');
-  const loc = d.results[0];
-  // CDO CLIM_DIV IDs: "CLIM_DIV:ALCD1" or similar; name: "Alabama CD 1"
-  const m = loc.id.match(/([A-Z]{2})[^A-Z0-9]*(\d+)/i);
-  if (!m) throw new Error(`Unexpected CLIM_DIV ID format: ${loc.id}`);
-  const stateAbbr = m[1].toUpperCase();
-  const divNum = parseInt(m[2]);
-  const sc = CAAG_STATE[stateAbbr];
-  if (!sc) throw new Error(`State ${stateAbbr} not in CAAG (Alaska/Hawaii not supported)`);
-  return {caagId: sc + String(divNum).padStart(2,'0'), name: loc.name};
+// Parse a CDO CLIM_DIV location ID into a CAAG 4-digit code
+function parseCdoClimDivId(loc) {
+  const segment = loc.id.split(':').pop();
+  // Format 1: ILCD1 — two-letter state abbr + CD + div number
+  let m = segment.match(/^([A-Z]{2})CD(\d+)$/i);
+  if (m) {
+    const sc = CAAG_STATE[m[1].toUpperCase()];
+    if (sc) return {caagId: sc + String(parseInt(m[2])).padStart(2,'0'), name: loc.name};
+  }
+  // Format 2: IL01 or IL1 — two-letter state abbr + div number
+  m = segment.match(/^([A-Z]{2})(\d+)$/i);
+  if (m) {
+    const sc = CAAG_STATE[m[1].toUpperCase()];
+    if (sc) return {caagId: sc + String(parseInt(m[2])).padStart(2,'0'), name: loc.name};
+  }
+  // Format 3: 4-digit CAAG code e.g. 1102 directly
+  m = segment.match(/^(\d{4})$/);
+  if (m) return {caagId: m[1], name: loc.name};
+  // Format 4: 2-digit FIPS + CD + div e.g. 17CD2
+  m = segment.match(/^(\d{2})CD(\d+)$/i);
+  if (m) {
+    const fipsToCaag = {
+      '01':'01','02':'50','04':'02','05':'03','06':'04','08':'05','09':'06','10':'07','12':'08','13':'09',
+      '16':'10','17':'11','18':'12','19':'13','20':'14','21':'15','22':'16','23':'17','24':'18','25':'19',
+      '26':'20','27':'21','28':'22','29':'23','30':'24','31':'25','32':'26','33':'27','34':'28','35':'29',
+      '36':'30','37':'31','38':'32','39':'33','40':'34','41':'35','42':'36','44':'37','45':'38','46':'39',
+      '47':'40','48':'41','49':'42','50':'43','51':'44','53':'45','54':'46','55':'47','56':'48'
+    };
+    const cs = fipsToCaag[m[1]];
+    if (cs) return {caagId: cs + String(parseInt(m[2])).padStart(2,'0'), name: loc.name};
+  }
+  return null;
 }
 
-async function caagFetch(caagId, param, startYear, endYear) {
-  const url = `http://localhost:8744/caag/${caagId}/${param}/00/1/${startYear}/${endYear}`;
+async function findNClimDivision(lat, lon, token) {
+  // Use a very small bounding box first so CDO returns only the division containing this point.
+  // Expand if empty (edge cases). CDO returns CLIM_DIV locations alphabetically, so we must
+  // ensure only 1 result by keeping the box small enough to stay inside a single division.
+  for (const pad of [0.05, 0.3, 1.0]) {
+    const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
+    const d = await noaaGet(`locations?locationcategoryid=CLIM_DIV&extent=${ext}&limit=5`, token);
+    if (!d.results?.length) continue;
+    console.log(`CLIM_DIV results (pad=${pad}):`, d.results.map(r => r.id + ' ' + r.name));
+    // If more than one result, prefer the one with a valid parseable ID
+    for (const loc of d.results) {
+      const parsed = parseCdoClimDivId(loc);
+      if (parsed) return parsed;
+    }
+  }
+  throw new Error('No climate division found — nClimDiv covers contiguous US only');
+}
+
+// param: tavg|tmax|tmin|pcp  — returns {year: value} for all available years
+async function caagFetch(caagId, param) {
+  // timescale=12 (12-month), month=12 (December) → annual value
+  const url = `http://localhost:8744/caag/${caagId}/${param}/12/12`;
+  console.log('CAAG fetch:', url);
   const r = await fetch(url);
-  const d = await r.json();
-  if (!r.ok || d.error) throw new Error(d.reason || `CAAG error ${r.status}`);
-  return d.data || {};
+  const text = await r.text();
+  let d;
+  try { d = JSON.parse(text); } catch(e) {
+    console.error('CAAG non-JSON response:', text.slice(0, 200));
+    throw new Error(`CAAG returned non-JSON (HTTP ${r.status}) — is the proxy running? Restart proxy.py`);
+  }
+  if (!r.ok || (typeof d === 'object' && d.error)) throw new Error(d.reason || `CAAG error ${r.status}`);
+  // Response is flat {year: value} when ?raw=1
+  return d;
 }
 
 async function fetchNClimDiv(station, startYear, endYear, metric) {
@@ -392,13 +443,19 @@ async function fetchNClimDiv(station, startYear, endYear, metric) {
   if (!token) throw new Error('NOAA token required to locate climate division');
   const div = await findNClimDivision(station.lat, station.lon, token);
   const result = {divisionName: div.name, caagId: div.caagId};
+  // caagFetch returns all available years; slice to requested range below
+  function sliceYears(obj) {
+    const out = {};
+    for (let y = startYear; y <= endYear; y++) { if (obj[y] != null) out[y] = obj[y]; }
+    return out;
+  }
   if (metric === 'monthly_hilo') {
-    const [tmaxData, tminData] = await Promise.all([caagFetch(div.caagId,'tmax',startYear,endYear), caagFetch(div.caagId,'tmin',startYear,endYear)]);
-    result.tmax = tmaxData; result.tmin = tminData;
+    const [tmaxData, tminData] = await Promise.all([caagFetch(div.caagId,'tmax'), caagFetch(div.caagId,'tmin')]);
+    result.tmax = sliceYears(tmaxData); result.tmin = sliceYears(tminData);
   } else if (metric === 'temp_anom') {
-    result.tavg = await caagFetch(div.caagId, 'tavg', startYear, endYear);
+    result.tavg = sliceYears(await caagFetch(div.caagId, 'tavg'));
   } else if (metric === 'precip_anom') {
-    result.pcp = await caagFetch(div.caagId, 'pcp', startYear, endYear);
+    result.pcp = sliceYears(await caagFetch(div.caagId, 'pcp'));
   }
   return result;
 }
@@ -432,21 +489,21 @@ function processMonthlyData(monthly, startYear, endYear, metric) {
 }
 
 function processNClimDivData(nclimData, startYear, endYear, metric) {
+  // caagFetch returns flat {year: number} (from ?raw=1)
+  function val(obj, yr) { const v = obj?.[yr]; return (v != null && !isNaN(parseFloat(v))) ? parseFloat(v) : null; }
   if (metric === 'monthly_hilo') {
     const result = {};
     for (let yr=startYear; yr<=endYear; yr++) {
-      const h = nclimData.tmax?.[yr], l = nclimData.tmin?.[yr];
-      if (h) result[yr] = {hi: parseFloat(h.value), lo: l ? parseFloat(l.value) : null};
+      const h = val(nclimData.tmax, yr);
+      if (h != null) result[yr] = {hi: h, lo: val(nclimData.tmin, yr)};
     }
     return result;
   }
   const src = metric==='temp_anom' ? nclimData.tavg : nclimData.pcp;
   if (!src) return {};
-  // Use CAAG anomaly field if present (requires base period in URL — we don't pass it, so compute manually)
   const annualVals = {};
   for (let yr=startYear; yr<=endYear; yr++) {
-    const d = src[yr]; if (!d) continue;
-    const v = parseFloat(d.value); if (!isNaN(v)) annualVals[yr] = v;
+    const v = val(src, yr); if (v != null) annualVals[yr] = v;
   }
   return _anomalyResult(annualVals, startYear, endYear);
 }
@@ -911,13 +968,17 @@ function renderMonthlyChart(active, metric) {
       leg.onclick=()=>{s.hidden=true;renderStationList();renderChart();};
       legend.appendChild(leg);
     } else {
-      // Anomaly bar chart
-      const barW = Math.max(1.5, cW/years.length*0.75);
+      // Anomaly bar chart — bars side by side when multiple stations
+      const nAnomStations = active.filter(a=>!isHilo).length;
+      const sIdx = active.filter(a=>!isHilo).indexOf(s);
+      const totalBarW = Math.max(2, cW/years.length*0.85);
+      const barW = nAnomStations > 1 ? totalBarW/nAnomStations : totalBarW;
+      const barOffset = nAnomStations > 1 ? (sIdx - (nAnomStations-1)/2) * barW : 0;
       const zy = yP(0);
       const pts = [];
       years.forEach(y=>{
         const val=s.data[y]?.val; if(val==null)return;
-        const xi=xP(y), yi=yP(val);
+        const xi=xP(y)+barOffset, yi=yP(val);
         const barColor=val>=0?'#f85149':'#58a6ff';
         const barH=Math.abs(yi-zy), barY=val>=0?yi:zy;
         const rect=svgEl('rect',{x:xi-barW/2,y:barY,width:barW,height:Math.max(barH,0.5),fill:barColor,opacity:'0.7'});
@@ -1104,6 +1165,56 @@ function renderStats() {
 
   if (!active.length) return;
 
+  // Monthly-mode stations (GSOM / nClimDiv)
+  const monthlyActive = active.filter(s => s.monthlyMode);
+  if (monthlyActive.length) {
+    const metric = monthlyActive[0].monthlyMetric;
+    const isHilo = metric === 'monthly_hilo';
+    const isPrecip = metric === 'precip_anom';
+    if (isHilo) {
+      thead.innerHTML = '<tr><th>Station</th><th>Avg High</th><th>Avg Low</th><th>Hottest Year</th><th>Coolest Year</th><th>Trend (high)/yr</th></tr>';
+    } else {
+      const unit = isPrecip ? '"' : '°F';
+      thead.innerHTML = `<tr><th>Station</th><th>Avg Anomaly</th><th>Warmest/Wettest</th><th>Coolest/Driest</th><th>Baseline</th><th>Trend/yr</th></tr>`;
+    }
+    monthlyActive.forEach(s => {
+      const tr = document.createElement('tr');
+      if (isHilo) {
+        const pts = years.map(y=>({y,hi:s.data[y]?.hi,lo:s.data[y]?.lo})).filter(p=>p.hi!=null);
+        if (!pts.length) return;
+        const hiVals = pts.map(p=>p.hi), loVals = pts.filter(p=>p.lo!=null).map(p=>p.lo);
+        const avgHi = hiVals.reduce((a,b)=>a+b,0)/hiVals.length;
+        const avgLo = loVals.length ? loVals.reduce((a,b)=>a+b,0)/loVals.length : null;
+        const maxHiY = pts[hiVals.indexOf(Math.max(...hiVals))].y;
+        const minHiY = pts[hiVals.indexOf(Math.min(...hiVals))].y;
+        const reg = linReg(pts.map(p=>({x:p.y,y:p.hi})));
+        tr.innerHTML = `<td style="color:${s.color};font-weight:bold">${s.name}</td>
+          <td>${avgHi.toFixed(1)}°F</td><td>${avgLo!=null?avgLo.toFixed(1)+'°F':'—'}</td>
+          <td>${maxHiY}</td><td>${minHiY}</td>
+          <td style="color:${reg.m<0?'var(--green)':'var(--red)'}">${reg.m>0?'+':''}${reg.m.toFixed(2)}°F/yr</td>`;
+      } else {
+        const unit = isPrecip ? '"' : '°F';
+        const pts = years.map(y=>({y,v:s.data[y]?.val})).filter(p=>p.v!=null);
+        if (!pts.length) return;
+        const vals = pts.map(p=>p.v);
+        const avg = vals.reduce((a,b)=>a+b,0)/vals.length;
+        const maxV=Math.max(...vals), minV=Math.min(...vals);
+        const maxY=pts[vals.indexOf(maxV)].y, minY=pts[vals.indexOf(minV)].y;
+        const reg = linReg(pts.map(p=>({x:p.y,y:p.v})));
+        const baseline = s.data[pts[0].y]?.baseline;
+        tr.innerHTML = `<td style="color:${s.color};font-weight:bold">${s.name}</td>
+          <td style="color:${avg>=0?'var(--red)':'var(--green)'}">${avg>0?'+':''}${avg.toFixed(isPrecip?2:1)}${unit}</td>
+          <td>${maxY} (${maxV>0?'+':''}${maxV.toFixed(isPrecip?2:1)}${unit})</td>
+          <td>${minY} (${minV>0?'+':''}${minV.toFixed(isPrecip?2:1)}${unit})</td>
+          <td>${baseline!=null?baseline.toFixed(isPrecip?1:0)+unit:'—'}</td>
+          <td style="color:${reg.m<0?'var(--green)':'var(--red)'}">${reg.m>0?'+':''}${reg.m.toFixed(isPrecip?3:2)}${unit}/yr</td>`;
+      }
+      tbody.appendChild(tr);
+    });
+    return;
+  }
+
+  // Daily-mode stations
   const hrow = document.createElement('tr');
   hrow.innerHTML = '<th>Station</th><th>Period Avg</th><th>Peak Year</th><th>Mildest Year</th><th>First → Last</th><th>Δ Total</th><th>Trend/yr</th><th>Avg Days</th>';
   thead.appendChild(hrow);

@@ -50,15 +50,17 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
-        if not parsed.path.startswith("/noaa/"):
+        if not (parsed.path.startswith("/noaa/") or parsed.path.startswith("/caag/")):
             self.send_response(404)
             self.end_headers()
             return
 
         # ---- CAAG (nClimDiv) route — no token required, all responses cached ----
+        # Client calls /caag/{stateDiv}/{param}/{timescale}/{month}
+        # Proxy maps to .../time-series/{path}/data.json?raw=1
         if parsed.path.startswith("/caag/"):
             caag_path = parsed.path[len("/caag/"):]
-            caag_url = f"{CAAG_BASE}/{caag_path}.json"
+            caag_url = f"{CAAG_BASE}/{caag_path}/data.json?raw=1"
             cache_file = _cache_path(caag_url)
             if os.path.exists(cache_file):
                 with open(cache_file, "rb") as f:
