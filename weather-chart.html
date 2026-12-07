@@ -336,35 +336,41 @@ async function noaaGet(path, token) {
   return d;
 }
 
-async function findNOAAStation(lat, lon, token) {
+async function findNOAAStation(lat, lon, token, startYear, endYear) {
   function dist(s) {
     const dLat = (s.latitude - lat) * Math.PI/180;
     const dLon = (s.longitude - lon) * Math.PI/180;
     return Math.sqrt(dLat*dLat + dLon*dLon);
   }
-  // Try USW (official NWS/airport) stations first within 1.5 degrees
-  for (const pad of [0.5, 1.0, 1.5]) {
+  // Filter: station must cover at least half the requested range
+  function coversRange(s) {
+    const sMin = parseInt((s.mindate||'9999').slice(0,4));
+    const sMax = parseInt((s.maxdate||'0000').slice(0,4));
+    return sMin <= startYear + 2 && sMax >= endYear - 2;
+  }
+  for (const pad of [0.5, 1.0, 1.5, 2.5]) {
     const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
     const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=100&sortfield=datacoverage&sortorder=desc`, token);
     if (!d.results?.length) continue;
-    console.log(`NOAA: found ${d.results.length} stations within ${pad}°`, d.results.slice(0,5).map(s=>s.id));
-    const usw = d.results.filter(s => s.id.includes(':USW'));
-    if (usw.length) {
-      const chosen = usw.sort((a,b) => dist(a)-dist(b))[0];
-      console.log('NOAA USW station selected:', chosen.id, chosen.name);
-      return chosen;
+    const all = d.results;
+    console.log(`NOAA: ${all.length} stations within ${pad}°; USW:`, all.filter(s=>s.id.includes(':USW')).map(s=>`${s.id}(${s.mindate?.slice(0,4)}-${s.maxdate?.slice(0,4)})`));
+    // Prefer USW covering the range, then any USW, then USC covering range, then anything
+    for (const filter of [
+      s => s.id.includes(':USW') && coversRange(s),
+      s => s.id.includes(':USW'),
+      s => s.id.includes(':USC') && coversRange(s),
+      s => coversRange(s),
+      s => true,
+    ]) {
+      const pool = all.filter(filter);
+      if (pool.length) {
+        const chosen = pool.sort((a,b) => dist(a)-dist(b))[0];
+        console.log('NOAA station selected:', chosen.id, chosen.name, chosen.mindate, '-', chosen.maxdate);
+        return chosen;
+      }
     }
   }
-  // Fall back to any station with best coverage
-  const pad = 1.5;
-  const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
-  const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=100&sortfield=datacoverage&sortorder=desc`, token);
-  if (!d.results?.length) throw new Error('No NOAA GHCND station found near this location');
-  const usc = d.results.filter(s => s.id.includes(':USC'));
-  const pool = usc.length ? usc : d.results;
-  const chosen = pool.sort((a,b) => dist(a)-dist(b))[0];
-  console.log('NOAA fallback station selected:', chosen.id, chosen.name);
-  return chosen;
+  throw new Error('No NOAA GHCND station found near this location');
 }
 
 async function fetchNOAA(station, startYear, endYear) {
@@ -373,15 +379,17 @@ async function fetchNOAA(station, startYear, endYear) {
   if (tokenEl && !tokenEl.value && token) tokenEl.value = token;
   if (!token) throw new Error('Switch source to NOAA CDO and enter your token');
   // find nearest GHCND station
-  const noaaStn = await findNOAAStation(station.lat, station.lon, token);
+  const noaaStn = await findNOAAStation(station.lat, station.lon, token, startYear, endYear);
   const sid = noaaStn.id; // e.g. "GHCND:USW00094846"
 
   // fetch year by year — GHCND limit 1000 per call, ~730 records/year for TMAX+TMIN+PRCP
   const time=[], tmax=[], tmin=[], prcp=[];
+  let emptyStreak = 0;
   for (let yr = startYear; yr <= endYear; yr++) {
     const path = `data?datasetid=GHCND&stationid=${sid}&datatypeid=TMAX,TMIN,PRCP&startdate=${yr}-01-01&enddate=${yr}-12-31&limit=1000&units=standard`;
     const d = await noaaGet(path, token);
-    if (!d.results) continue;
+    if (!d.results || !d.results.length) { emptyStreak++; if (emptyStreak >= 3) break; continue; }
+    emptyStreak = 0;
     // bucket by date
     const byDate = {};
     for (const r of d.results) {
