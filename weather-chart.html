@@ -374,24 +374,17 @@ async function findNOAAStation(lat, lon, token, startYear, endYear) {
   console.log(`NOAA: ${candidates.length} candidates; USW covering range:`,
     candidates.filter(s=>s.id.includes(':USW')&&coversRange(s)).map(s=>`${s.id}(${s.mindate?.slice(0,4)}-${s.maxdate?.slice(0,4)})`));
 
-  // Try station tiers in priority order, probing each before committing
-  for (const filter of [
-    s => s.id.includes(':USW') && coversRange(s),
-    s => s.id.includes(':USW'),
-    s => s.id.includes(':USC') && coversRange(s),
-    s => coversRange(s),
-    s => true,
-  ]) {
-    const pool = candidates.filter(filter).sort((a,b) => dist(a)-dist(b));
-    for (const stn of pool.slice(0, 5)) { // probe up to 5 per tier
-      console.log(`  probing ${stn.id} ${stn.name} (${stn.mindate?.slice(0,4)}-${stn.maxdate?.slice(0,4)})`);
-      if (await probeStation(stn.id, token, startYear, endYear)) {
-        console.log('NOAA station confirmed:', stn.id, stn.name);
-        return stn;
-      }
+  // USW only (official NWS/airport stations) — probe nearest first, then by coverage
+  const uswPool = candidates.filter(s => s.id.includes(':USW')).sort((a,b) => dist(a)-dist(b));
+  if (!uswPool.length) throw new Error('No USW (airport/NWS) NOAA station found near this location');
+  for (const stn of uswPool.slice(0, 10)) {
+    console.log(`  probing ${stn.id} ${stn.name} (${stn.mindate?.slice(0,4)}-${stn.maxdate?.slice(0,4)})`);
+    if (await probeStation(stn.id, token, startYear, endYear)) {
+      console.log('NOAA station confirmed:', stn.id, stn.name);
+      return stn;
     }
   }
-  throw new Error('No NOAA station found with data covering the requested year range');
+  throw new Error('No USW airport/NWS station found with data covering the requested year range');
 }
 
 async function fetchNOAA(station, startYear, endYear) {
