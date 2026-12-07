@@ -425,7 +425,7 @@ async function fetchNOAA(station, startYear, endYear) {
       time.push(date.slice(0,10));
       tmax.push(vals.TMAX != null ? vals.TMAX : null);
       tmin.push(vals.TMIN != null ? vals.TMIN : null);
-      prcp.push(vals.PRCP != null ? vals.PRCP / 100 : null);
+      prcp.push(vals.PRCP != null ? vals.PRCP / 100 : 0); // NOAA omits zero-rain days; treat missing as 0
     }
     // 3 parallel requests count as 3 against the 5 req/sec limit; wait before next year
     await new Promise(r => setTimeout(r, 660));
@@ -441,10 +441,10 @@ function processData(daily, startYear, endYear, metric, threshold) {
     const yr = parseInt(daily.time[i].slice(0,4));
     if (!byYear[yr]) continue;
     const hi = daily.temperature_2m_max[i], lo = daily.temperature_2m_min[i];
-    const pr = daily.precipitation_sum ? daily.precipitation_sum[i] : null;
+    const pr = daily.precipitation_sum ? (daily.precipitation_sum[i] ?? 0) : null;
     const isTemp = metric !== 'precip_gte';
     if (isTemp && (hi == null || lo == null)) continue;
-    if (!isTemp && pr == null) continue;
+    if (!isTemp && pr == null) continue; // no precip array at all
     byYear[yr].total++;
     let hit = false;
     if (metric === 'low_lte')   hit = lo <= threshold;
