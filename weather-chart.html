@@ -337,29 +337,33 @@ async function noaaGet(path, token) {
 }
 
 async function findNOAAStation(lat, lon, token) {
-  const pad = 0.6;
-  const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
-  const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=100`, token);
-  if (!d.results?.length) throw new Error('No NOAA GHCND station found near this location');
   function dist(s) {
     const dLat = (s.latitude - lat) * Math.PI/180;
     const dLon = (s.longitude - lon) * Math.PI/180;
     return Math.sqrt(dLat*dLat + dLon*dLon);
   }
-  // Station type priority: USW (official NWS/airport) > USC (cooperative) > others
-  function typePriority(s) {
-    const id = s.id || '';
-    if (id.includes(':USW')) return 0;
-    if (id.includes(':USC')) return 1;
-    return 2;
+  // Try USW (official NWS/airport) stations first within 1.5 degrees
+  for (const pad of [0.5, 1.0, 1.5]) {
+    const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
+    const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=100&sortfield=datacoverage&sortorder=desc`, token);
+    if (!d.results?.length) continue;
+    console.log(`NOAA: found ${d.results.length} stations within ${pad}°`, d.results.slice(0,5).map(s=>s.id));
+    const usw = d.results.filter(s => s.id.includes(':USW'));
+    if (usw.length) {
+      const chosen = usw.sort((a,b) => dist(a)-dist(b))[0];
+      console.log('NOAA USW station selected:', chosen.id, chosen.name);
+      return chosen;
+    }
   }
-  const sorted = d.results.sort((a, b) => {
-    const tp = typePriority(a) - typePriority(b);
-    if (tp !== 0) return tp;
-    return dist(a) - dist(b);
-  });
-  const chosen = sorted[0];
-  console.log('NOAA station selected:', chosen.id, chosen.name, `(${dist(chosen).toFixed(4)} deg away)`);
+  // Fall back to any station with best coverage
+  const pad = 1.5;
+  const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
+  const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=100&sortfield=datacoverage&sortorder=desc`, token);
+  if (!d.results?.length) throw new Error('No NOAA GHCND station found near this location');
+  const usc = d.results.filter(s => s.id.includes(':USC'));
+  const pool = usc.length ? usc : d.results;
+  const chosen = pool.sort((a,b) => dist(a)-dist(b))[0];
+  console.log('NOAA fallback station selected:', chosen.id, chosen.name);
   return chosen;
 }
 
