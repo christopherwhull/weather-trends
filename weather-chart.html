@@ -976,10 +976,12 @@ function linReg(pts) {
 }
 
 function renderChart() {
-  const active = stations.filter(s => s.data && !s.hidden);
-  if (active.length && active[0].monthlyMode) {
-    renderMonthlyChart(active, active[0].monthlyMetric || getMetric());
-    return;
+  {
+    const activeCheck = stations.filter(s => s.data && !s.hidden);
+    if (activeCheck.length && activeCheck[0].monthlyMode) {
+      renderMonthlyChart(activeCheck, activeCheck[0].monthlyMetric || getMetric());
+      return;
+    }
   }
 
   const svg = document.getElementById('chart');
