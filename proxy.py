@@ -2,17 +2,41 @@
 Local proxy for NOAA CDO API — bypasses CORS restriction.
 Listens on localhost:8744, forwards /noaa/* to ncdc.noaa.gov/cdo-web/api/v2/*
 with the token passed as a query param (?token=...) converted to a header.
+
+Caches responses to disk when the request's enddate is more than 1 year ago
+(historical data never changes). Cache lives next to this script in noaa_cache/.
 """
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.request import urlopen, Request
 from urllib.parse import urlparse, parse_qs, urlencode
 from urllib.error import HTTPError
-import json, time, sys
+import json, time, sys, os, hashlib, re
+from datetime import date, timedelta
 
 NOAA_BASE = "https://www.ncdc.noaa.gov/cdo-web/api/v2"
+CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "noaa_cache")
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+CUTOFF = date.today() - timedelta(days=365)
 
 def log(msg):
     print(msg, flush=True)
+
+def _is_cacheable(qs: dict) -> bool:
+    """Return True if the request's enddate is more than 1 year ago."""
+    enddate = qs.get("enddate", "")
+    m = re.match(r"(\d{4}-\d{2}-\d{2})", enddate)
+    if not m:
+        return False
+    try:
+        end = date.fromisoformat(m.group(1))
+        return end < CUTOFF
+    except ValueError:
+        return False
+
+def _cache_path(noaa_url: str) -> str:
+    key = hashlib.sha256(noaa_url.encode()).hexdigest()
+    return os.path.join(CACHE_DIR, key + ".json")
 
 class ProxyHandler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -42,6 +66,21 @@ class ProxyHandler(BaseHTTPRequestHandler):
         if new_qs:
             noaa_url += "?" + urlencode(new_qs)
 
+        cacheable = _is_cacheable(new_qs)
+        cache_file = _cache_path(noaa_url) if cacheable else None
+
+        # Serve from disk cache if available
+        if cache_file and os.path.exists(cache_file):
+            with open(cache_file, "rb") as f:
+                data = f.read()
+            try:
+                count = len(json.loads(data).get("results", []))
+                log(f"→ CACHE {noaa_url}\n  ✓ {len(data)}B  {count} results  (disk)")
+            except Exception:
+                log(f"→ CACHE {noaa_url}\n  ✓ {len(data)}B  (disk)")
+            self._send_json(200, data)
+            return
+
         log(f"→ GET {noaa_url}")
         t0 = time.time()
         try:
@@ -51,42 +90,41 @@ class ProxyHandler(BaseHTTPRequestHandler):
             elapsed = time.time() - t0
             try:
                 count = len(json.loads(data).get("results", []))
-                log(f"  ✓ {len(data)}B  {count} results  {elapsed:.2f}s")
+                cached_tag = " (cached)" if cacheable else ""
+                log(f"  ✓ {len(data)}B  {count} results  {elapsed:.2f}s{cached_tag}")
             except Exception:
                 log(f"  ✓ {len(data)}B  {elapsed:.2f}s")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self._cors()
-            self.end_headers()
-            self.wfile.write(data)
+            if cacheable and cache_file:
+                with open(cache_file, "wb") as f:
+                    f.write(data)
+            self._send_json(200, data)
         except HTTPError as e:
             body = e.read()
             elapsed = time.time() - t0
             log(f"  ✗ HTTP {e.code}  {elapsed:.2f}s  {body[:200]}")
-            self.send_response(e.code)
-            self.send_header("Content-Type", "application/json")
-            self._cors()
-            self.end_headers()
-            self.wfile.write(body)
+            self._send_json(e.code, body)
         except Exception as e:
             elapsed = time.time() - t0
             log(f"  ✗ ERROR {e}  {elapsed:.2f}s")
             self._json_error(502, str(e))
+
+    def _send_json(self, code, data: bytes):
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self._cors()
+        self.end_headers()
+        self.wfile.write(data)
 
     def _cors(self):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def _json_error(self, code, msg):
-        body = json.dumps({"error": True, "reason": msg}).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self._cors()
-        self.end_headers()
-        self.wfile.write(body)
+        self._send_json(code, json.dumps({"error": True, "reason": msg}).encode())
 
 if __name__ == "__main__":
     server = HTTPServer(("localhost", 8744), ProxyHandler)
     log("NOAA proxy running on http://localhost:8744")
-    log("Waiting for requests...\n")
+    log(f"Disk cache: {CACHE_DIR}")
+    log(f"Caching responses with enddate before {CUTOFF}\n")
     server.serve_forever()
