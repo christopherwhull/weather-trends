@@ -336,41 +336,62 @@ async function noaaGet(path, token) {
   return d;
 }
 
+async function probeStation(sid, token, startYear, endYear) {
+  const mid = Math.round((startYear + endYear) / 2);
+  for (const yr of [startYear, mid, endYear]) {
+    const path = `data?datasetid=GHCND&stationid=${sid}&datatypeid=TMAX&startdate=${yr}-06-01&enddate=${yr}-06-30&limit=5&units=standard`;
+    const d = await noaaGet(path, token);
+    await new Promise(r => setTimeout(r, 220));
+    if (!d.results?.length) { console.log(`  probe failed for ${sid} year ${yr}`); return false; }
+  }
+  return true;
+}
+
 async function findNOAAStation(lat, lon, token, startYear, endYear) {
   function dist(s) {
     const dLat = (s.latitude - lat) * Math.PI/180;
     const dLon = (s.longitude - lon) * Math.PI/180;
     return Math.sqrt(dLat*dLat + dLon*dLon);
   }
-  // Filter: station must cover at least half the requested range
   function coversRange(s) {
     const sMin = parseInt((s.mindate||'9999').slice(0,4));
     const sMax = parseInt((s.maxdate||'0000').slice(0,4));
     return sMin <= startYear + 2 && sMax >= endYear - 2;
   }
+  // Build ordered candidate list across expanding radii
+  const seen = new Set();
+  const candidates = [];
   for (const pad of [0.5, 1.0, 1.5, 2.5]) {
     const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
     const d = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=100&sortfield=datacoverage&sortorder=desc`, token);
     if (!d.results?.length) continue;
-    const all = d.results;
-    console.log(`NOAA: ${all.length} stations within ${pad}°; USW:`, all.filter(s=>s.id.includes(':USW')).map(s=>`${s.id}(${s.mindate?.slice(0,4)}-${s.maxdate?.slice(0,4)})`));
-    // Prefer USW covering the range, then any USW, then USC covering range, then anything
-    for (const filter of [
-      s => s.id.includes(':USW') && coversRange(s),
-      s => s.id.includes(':USW'),
-      s => s.id.includes(':USC') && coversRange(s),
-      s => coversRange(s),
-      s => true,
-    ]) {
-      const pool = all.filter(filter);
-      if (pool.length) {
-        const chosen = pool.sort((a,b) => dist(a)-dist(b))[0];
-        console.log('NOAA station selected:', chosen.id, chosen.name, chosen.mindate, '-', chosen.maxdate);
-        return chosen;
+    for (const s of d.results) {
+      if (!seen.has(s.id)) { seen.add(s.id); candidates.push(s); }
+    }
+    if (candidates.filter(s => s.id.includes(':USW') && coversRange(s)).length >= 3) break;
+  }
+  if (!candidates.length) throw new Error('No NOAA GHCND stations found near this location');
+  console.log(`NOAA: ${candidates.length} candidates; USW covering range:`,
+    candidates.filter(s=>s.id.includes(':USW')&&coversRange(s)).map(s=>`${s.id}(${s.mindate?.slice(0,4)}-${s.maxdate?.slice(0,4)})`));
+
+  // Try station tiers in priority order, probing each before committing
+  for (const filter of [
+    s => s.id.includes(':USW') && coversRange(s),
+    s => s.id.includes(':USW'),
+    s => s.id.includes(':USC') && coversRange(s),
+    s => coversRange(s),
+    s => true,
+  ]) {
+    const pool = candidates.filter(filter).sort((a,b) => dist(a)-dist(b));
+    for (const stn of pool.slice(0, 5)) { // probe up to 5 per tier
+      console.log(`  probing ${stn.id} ${stn.name} (${stn.mindate?.slice(0,4)}-${stn.maxdate?.slice(0,4)})`);
+      if (await probeStation(stn.id, token, startYear, endYear)) {
+        console.log('NOAA station confirmed:', stn.id, stn.name);
+        return stn;
       }
     }
   }
-  throw new Error('No NOAA GHCND station found near this location');
+  throw new Error('No NOAA station found with data covering the requested year range');
 }
 
 async function fetchNOAA(station, startYear, endYear) {
