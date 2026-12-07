@@ -494,7 +494,10 @@ function clearCache() {
 function updateCacheInfo() {
   const keys = Object.keys(localStorage).filter(k => k.startsWith('wx_v'));
   const el = document.getElementById('cacheInfo');
-  if (el) el.textContent = keys.length ? `${keys.length} dataset${keys.length !== 1 ? 's' : ''} cached` : 'No cache';
+  if (!el) return;
+  if (!keys.length) { el.textContent = 'No cache'; return; }
+  const bytes = keys.reduce((sum, k) => sum + (localStorage.getItem(k) || '').length * 2, 0);
+  el.textContent = `${keys.length} dataset${keys.length !== 1 ? 's' : ''} — ${(bytes / 1048576).toFixed(2)} MB`;
 }
 
 function onSourceChange() {
