@@ -10,7 +10,8 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.request import urlopen, Request
 from urllib.parse import urlparse, parse_qs, urlencode
 from urllib.error import HTTPError
-import json, time, sys, os, hashlib, re
+from concurrent.futures import ThreadPoolExecutor
+import socketserver, json, time, sys, os, hashlib, re
 from datetime import date, timedelta, datetime, timezone
 
 NOAA_BASE = "https://www.ncdc.noaa.gov/cdo-web/api/v2"
@@ -192,9 +193,28 @@ class ProxyHandler(BaseHTTPRequestHandler):
     def _json_error(self, code, msg):
         self._send_json(code, json.dumps({"error": True, "reason": msg}).encode())
 
+MAX_WORKERS = 10
+
+class ThreadedHTTPServer(socketserver.ThreadingMixIn, HTTPServer):
+    """Handle up to MAX_WORKERS requests concurrently via a thread pool."""
+    daemon_threads = True
+    _pool = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+
+    def process_request(self, request, client_address):
+        self._pool.submit(self.process_request_thread, request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            self.finish_request(request, client_address)
+        except Exception:
+            self.handle_error(request, client_address)
+        finally:
+            self.shutdown_request(request)
+
 if __name__ == "__main__":
-    server = HTTPServer(("localhost", 8744), ProxyHandler)
+    server = ThreadedHTTPServer(("localhost", 8744), ProxyHandler)
     log("NOAA proxy running on http://localhost:8744")
     log(f"Disk cache: {CACHE_DIR}")
-    log(f"Caching responses with enddate before {CUTOFF}\n")
+    log(f"Caching responses with enddate before {CUTOFF}")
+    log(f"Thread pool: {MAX_WORKERS} workers\n")
     server.serve_forever()
