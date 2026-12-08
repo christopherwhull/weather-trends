@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "weather-chart",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["-m", "http.server", "8743"],
+      "port": 8743,
+      "url": "http://localhost:8743"
+    },
+    {
+      "name": "proxy",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["proxy.py"],
+      "port": 8744
+    }
+  ]
+}

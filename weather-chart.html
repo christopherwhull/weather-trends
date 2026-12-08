@@ -95,6 +95,7 @@ button:hover{opacity:.85;}
         <option value="low_gte">Days low ≥ threshold</option>
         <option value="high_lte">Days high ≤ threshold</option>
         <option value="precip_gte">Days precip ≥ threshold (in)</option>
+        <option value="hi_cdd">Heat Index CDD annual (Open-Meteo only)</option>
       </select>
     </div>
     <div id="monthlyMetrics" style="display:none">
@@ -102,6 +103,15 @@ button:hover{opacity:.85;}
         <option value="temp_anom">Annual temp anomaly (°F vs 1991–2020)</option>
         <option value="monthly_hilo">Annual avg monthly high / low (°F)</option>
         <option value="precip_anom">Annual precip anomaly (in vs 1991–2020)</option>
+        <option value="hdd">Heating degree days (annual)</option>
+        <option value="cdd">Cooling degree days (annual)</option>
+      </select>
+    </div>
+
+    <div id="hourlyMetrics" style="display:none">
+      <select id="metricHourly">
+        <option value="hours_lte">Hours temp ≤ threshold (e.g. freezing)</option>
+        <option value="hours_gte">Hours temp ≥ threshold (e.g. heat)</option>
       </select>
     </div>
 
@@ -121,6 +131,8 @@ button:hover{opacity:.85;}
     <label>Data source</label>
     <select id="dataSource" onchange="onSourceChange()">
       <option value="openmeteo">Open-Meteo (daily, free)</option>
+      <option value="ghcnd">GHCND bulk (pre-cached, no token)</option>
+      <option value="isd">ISD-Lite hourly (NOAA, no token, to Aug 2025)</option>
       <option value="noaa">NOAA CDO daily (token required)</option>
       <option value="gsom">GHCN Monthly/GSOM (token required)</option>
       <option value="nclim">nClimDiv bias-adjusted (token required)</option>
@@ -275,9 +287,48 @@ const ICAO_TABLE = {
   KDAY:{name:"Dayton",lat:39.902,lon:-84.219},
 };
 
+// ICAO → GHCND USW station ID (pre-cached bulk airports)
+const GHCND_ICAO_MAP = {
+  KATL:'USW00013874', KLAX:'USW00023174', KORD:'USW00094846', KDFW:'USW00003927',
+  KDEN:'USW00023062', KJFK:'USW00094789', KSFO:'USW00023234', KSEA:'USW00024233',
+  KLAS:'USW00023169', KMCO:'USW00012815', KEWR:'USW00014734', KCLT:'USW00013881',
+  KPHX:'USW00023183', KIAH:'USW00012960', KMIA:'USW00012839', KBOS:'USW00014739',
+  KMSP:'USW00014922', KDTW:'USW00094847', KPHL:'USW00013739', KLGA:'USW00014732',
+  // KMDW: co-op "Midway AP 3SW" — matches the airport station (USW00014819, 1997+) within 0.1°F, and runs back to 1928
+  KBWI:'USW00093721', KMDW:'USC00111577', KIAD:'USW00093738', KDCA:'USW00013743',
+  KSLC:'USW00024127', KSAN:'USW00023188', KTPA:'USW00012842', KHOU:'USW00012918',
+  KPDX:'USW00024229', KSTL:'USW00013994', KBNA:'USW00013897', KAUS:'USW00013904',
+  KMSY:'USW00012916', KOAK:'USW00023230', KMCI:'USW00013988', KSJC:'USW00023293',
+  KRDU:'USW00013722', KSMF:'USW00023232', KCLE:'USW00014820', KPIT:'USW00094823',
+  KIND:'USW00093819', KCMH:'USW00014821', KCVG:'USW00093814', KMKE:'USW00014839',
+  KABQ:'USW00023050', KTUS:'USW00023160', KMEM:'USW00013893', KJAX:'USW00013889',
+  KSDF:'USW00093821', KRIC:'USW00013740', KBHM:'USW00013876', KDSM:'USW00014933',
+  KOMA:'USW00014942', KLIT:'USW00013963', KTUL:'USW00013968', KOKC:'USW00013967',
+  KICT:'USW00013985', KBOI:'USW00024131', KGFK:'USW00094014', KFAR:'USW00014914',
+  KBIS:'USW00024011', KRAP:'USW00024090', KPVD:'USW00014765', KBDL:'USW00014740',
+  KALB:'USW00014735', KSYR:'USW00014771', KBUF:'USW00014733', KROC:'USW00014768',
+  KLEX:'USW00093820', KDAY:'USW00093815', KPWM:'USW00014764', KSBN:'USW00014848',
+  KCHS:'USW00013880', KSAT:'USW00012921', KELP:'USW00023044', KBZN:'USW00024143',
+  KBHM:'USW00013876', KSUX:'USW00014944',
+};
+
+function findNearestGhcndStation(lat, lon) {
+  let best = null, bestDist = Infinity;
+  for (const [icao, sid] of Object.entries(GHCND_ICAO_MAP)) {
+    const e = ICAO_TABLE[icao];
+    if (!e) continue;
+    const d = Math.hypot(e.lat - lat, e.lon - lon);
+    if (d < bestDist) { bestDist = d; best = {ghcnd_id: sid, icao}; }
+  }
+  return best;
+}
+
 async function lookupICAO(code) {
   const key = code.toUpperCase();
-  if (ICAO_TABLE[key]) return { name: ICAO_TABLE[key].name, lat: ICAO_TABLE[key].lat, lon: ICAO_TABLE[key].lon };
+  if (ICAO_TABLE[key]) {
+    return { name: ICAO_TABLE[key].name, lat: ICAO_TABLE[key].lat, lon: ICAO_TABLE[key].lon,
+             ghcnd_id: GHCND_ICAO_MAP[key] || null, icao: key };
+  }
   throw new Error('Unknown ICAO code: ' + key + '. Try entering a city name or lat,lon instead.');
 }
 
@@ -336,6 +387,7 @@ function getToken() {
 function getMetric() {
   const src = document.getElementById('dataSource').value;
   if (src === 'gsom' || src === 'nclim') return document.getElementById('metricMonthly').value;
+  if (src === 'isd') return document.getElementById('metricHourly').value;
   return document.getElementById('metric').value;
 }
 
@@ -344,6 +396,8 @@ function getMetric() {
 async function fetchGSOM(station, startYear, endYear) {
   const token = getToken();
   if (!token) throw new Error('NOAA token required for GSOM');
+  const metric = getMetric();
+  const needDegDays = metric === 'hdd' || metric === 'cdd';
   const noaaStn = await findNOAAStation(station.lat, station.lon, token, startYear, endYear);
   const sid = noaaStn.id;
   const byMonth = {};
@@ -404,15 +458,21 @@ function parseCdoClimDivId(loc) {
 }
 
 async function findNClimDivision(lat, lon, token) {
-  // Use a very small bounding box first so CDO returns only the division containing this point.
-  // Expand if empty (edge cases). CDO returns CLIM_DIV locations alphabetically, so we must
-  // ensure only 1 result by keeping the box small enough to stay inside a single division.
-  for (const pad of [0.05, 0.3, 1.0]) {
-    const ext = `${(lat-pad).toFixed(3)},${(lon-pad).toFixed(3)},${(lat+pad).toFixed(3)},${(lon+pad).toFixed(3)}`;
-    const d = await noaaGet(`locations?locationcategoryid=CLIM_DIV&extent=${ext}&limit=5`, token);
+  // CDO's extent filter for CLIM_DIV locations is unreliable (ignores bbox, returns alphabetically).
+  // Instead: find a nearby GHCND station, then ask CDO which CLIM_DIV contains that station.
+  // That query filters by stationid and reliably returns the correct division.
+  const ext = `${(lat-0.5).toFixed(3)},${(lon-0.5).toFixed(3)},${(lat+0.5).toFixed(3)},${(lon+0.5).toFixed(3)}`;
+  const stns = await noaaGet(`stations?datasetid=GHCND&extent=${ext}&limit=25&sortfield=datacoverage&sortorder=desc`, token);
+  if (!stns.results?.length) throw new Error('No GHCND stations found near this location — nClimDiv covers contiguous US only');
+
+  // Prefer USW (official NWS/airport) stations; fall back to any station
+  const pool = stns.results.filter(s => s.id.includes(':USW'));
+  const candidates = pool.length ? pool : stns.results;
+
+  for (const stn of candidates.slice(0, 5)) {
+    const d = await noaaGet(`locations?locationcategoryid=CLIM_DIV&stationid=${stn.id}&limit=5`, token);
     if (!d.results?.length) continue;
-    console.log(`CLIM_DIV results (pad=${pad}):`, d.results.map(r => r.id + ' ' + r.name));
-    // If more than one result, prefer the one with a valid parseable ID
+    console.log(`CLIM_DIV for ${stn.id} (${stn.name}):`, d.results.map(r => r.id + ' ' + r.name));
     for (const loc of d.results) {
       const parsed = parseCdoClimDivId(loc);
       if (parsed) return parsed;
@@ -456,6 +516,10 @@ async function fetchNClimDiv(station, startYear, endYear, metric) {
     result.tavg = sliceYears(await caagFetch(div.caagId, 'tavg'));
   } else if (metric === 'precip_anom') {
     result.pcp = sliceYears(await caagFetch(div.caagId, 'pcp'));
+  } else if (metric === 'hdd') {
+    result.hdd = sliceYears(await caagFetch(div.caagId, 'hdd'));
+  } else if (metric === 'cdd') {
+    result.cdd = sliceYears(await caagFetch(div.caagId, 'cdd'));
   }
   return result;
 }
@@ -469,6 +533,27 @@ function processMonthlyData(monthly, startYear, endYear, metric) {
     if (monthly.tmax[i]!=null) byYear[yr].tmax.push(monthly.tmax[i]);
     if (monthly.tmin[i]!=null) byYear[yr].tmin.push(monthly.tmin[i]);
     if (monthly.prcp[i]!=null) byYear[yr].prcp.push(monthly.prcp[i]);
+  }
+  if (metric === 'hdd' || metric === 'cdd') {
+    // GSOM doesn't report HDD/CDD directly; compute from monthly mean temp
+    // HDD = max(0, 65 - tavg) × days_in_month; CDD = max(0, tavg - 65) × days_in_month
+    const result = {};
+    for (let yr=startYear; yr<=endYear; yr++) {
+      const d = byYear[yr]; if (!d) continue;
+      let total = 0, months = 0;
+      for (let mi=0; mi < monthly.time.length; mi++) {
+        if (parseInt(monthly.time[mi].slice(0,4)) !== yr) continue;
+        const hi = monthly.tmax[mi], lo = monthly.tmin[mi];
+        if (hi == null || lo == null) continue;
+        const tavg = (hi + lo) / 2;
+        const mo = parseInt(monthly.time[mi].slice(5,7));
+        const dim = new Date(yr, mo, 0).getDate();
+        total += metric === 'hdd' ? Math.max(0, 65 - tavg) * dim : Math.max(0, tavg - 65) * dim;
+        months++;
+      }
+      if (months >= 6) result[yr] = {val: Math.round(total)};
+    }
+    return result;
   }
   if (metric === 'monthly_hilo') {
     const result = {};
@@ -496,6 +581,15 @@ function processNClimDivData(nclimData, startYear, endYear, metric) {
     for (let yr=startYear; yr<=endYear; yr++) {
       const h = val(nclimData.tmax, yr);
       if (h != null) result[yr] = {hi: h, lo: val(nclimData.tmin, yr)};
+    }
+    return result;
+  }
+  if (metric === 'hdd' || metric === 'cdd') {
+    const src = metric === 'hdd' ? nclimData.hdd : nclimData.cdd;
+    if (!src) return {};
+    const result = {};
+    for (let yr=startYear; yr<=endYear; yr++) {
+      const v = val(src, yr); if (v != null) result[yr] = {val: v};
     }
     return result;
   }
@@ -528,6 +622,8 @@ async function fetchStationData(station, startYear, endYear) {
   let daily;
   if (src === 'noaa') {
     daily = await fetchNOAA(station, startYear, endYear);
+  } else if (src === 'ghcnd') {
+    daily = await fetchGHCNDBulk(station, startYear, endYear);
   } else {
     daily = await fetchOpenMeteo(station, startYear, endYear);
   }
@@ -536,12 +632,107 @@ async function fetchStationData(station, startYear, endYear) {
 }
 
 async function fetchOpenMeteo(station, startYear, endYear) {
-  const url = `https://archive-api.open-meteo.com/v1/archive?latitude=${station.lat}&longitude=${station.lon}&start_date=${startYear}-01-01&end_date=${endYear}-12-31&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto`;
+  const metric = getMetric();
+  const dailyVars = metric === 'hi_cdd'
+    ? 'temperature_2m_max,temperature_2m_min,precipitation_sum,relative_humidity_2m_max,relative_humidity_2m_mean'
+    : 'temperature_2m_max,temperature_2m_min,precipitation_sum';
+  const params = `latitude=${station.lat}&longitude=${station.lon}&start_date=${startYear}-01-01&end_date=${endYear}-12-31&daily=${dailyVars}&temperature_unit=fahrenheit&precipitation_unit=inch&timezone=auto`;
+  const url = `http://localhost:8744/meteo?${params}`;
   const r = await fetch(url);
   const d = await r.json();
   if (!r.ok || d.error) throw new Error(d.reason || `HTTP ${r.status}`);
   if (!d.daily?.time?.length) throw new Error('No data returned for this location/range');
   return d.daily;
+}
+
+// ---- GHCND bulk (pre-cached, no token) ----
+async function fetchGHCNDBulk(station, startYear, endYear) {
+  const sid = station.ghcnd_id;
+  if (!sid) throw new Error('No GHCND station ID — add via ICAO code (e.g. KORD). City/lat-lon entries need NOAA CDO source.');
+  const time=[], tmax=[], tmin=[], prcp=[];
+  for (let yr = startYear; yr <= endYear; yr++) {
+    const base = `data?datasetid=GHCND&stationid=${sid}&startdate=${yr}-01-01&enddate=${yr}-12-31&limit=400&units=standard`;
+    const [rTmax, rTmin, rPrcp] = await Promise.all([
+      fetch(`http://localhost:8744/ghcnd/${base}&datatypeid=TMAX`).then(r=>r.json()),
+      fetch(`http://localhost:8744/ghcnd/${base}&datatypeid=TMIN`).then(r=>r.json()),
+      fetch(`http://localhost:8744/ghcnd/${base}&datatypeid=PRCP`).then(r=>r.json()),
+    ]);
+    // Years outside the station's record or the imported range are skipped, not fatal
+    const anyResults = rTmax.results?.length || rTmin.results?.length || rPrcp.results?.length;
+    if (!anyResults) continue;
+    const byDate = {};
+    for (const r of (rTmax.results||[])) { if (!byDate[r.date]) byDate[r.date]={}; byDate[r.date].TMAX=r.value; }
+    for (const r of (rTmin.results||[])) { if (!byDate[r.date]) byDate[r.date]={}; byDate[r.date].TMIN=r.value; }
+    for (const r of (rPrcp.results||[])) { if (!byDate[r.date]) byDate[r.date]={}; byDate[r.date].PRCP=r.value; }
+    for (const [date, vals] of Object.entries(byDate).sort()) {
+      time.push(date.slice(0,10));
+      tmax.push(vals.TMAX ?? null);
+      tmin.push(vals.TMIN ?? null);
+      // import_ghcnd.py stores inches directly (no /100 needed)
+      prcp.push(vals.PRCP ?? 0);
+    }
+  }
+  if (!time.length) throw new Error('No GHCND bulk data found for this station/range. Run import_top_airports.py first.');
+  return {time, temperature_2m_max: tmax, temperature_2m_min: tmin, precipitation_sum: prcp};
+}
+
+// ---- ISD-Lite hourly (NOAA via proxy; data ends Aug 2025) ----
+function nearbyCuratedIcao(lat, lon, maxKm) {
+  const n = findNearestGhcndStation(lat, lon);
+  if (!n) return null;
+  const e = ICAO_TABLE[n.icao];
+  const km = Math.hypot((e.lat - lat) * 111.2, (e.lon - lon) * 111.2 * Math.cos(lat * Math.PI / 180));
+  return km <= maxKm ? n.icao : null;
+}
+
+// Returns {year: [°F per UTC hour of year, null = missing]}
+async function fetchISD(station, startYear, endYear) {
+  // City lookups use the nearest curated airport, as the GHCND source does
+  const icao = station.icao || nearbyCuratedIcao(station.lat, station.lon, 50) || '';
+  const f = await fetch(`http://localhost:8744/isd/find?lat=${station.lat}&lon=${station.lon}&icao=${icao}`).then(r => r.json());
+  if (f.error) throw new Error(f.reason);
+  // An airport's ISD IDs change over time; use whichever IDs were active each year
+  const rows = f.rows, maxEnd = Math.max(...rows.map(r => r.end));
+  const temps = {};
+  const years = Array.from({length: endYear - startYear + 1}, (_, i) => startYear + i);
+  await Promise.all(years.map(async y => {
+    let ids = rows.filter(r => r.begin <= y && y <= r.end).map(r => r.id);
+    if (!ids.length && y > maxEnd) ids = rows.filter(r => r.end === maxEnd).map(r => r.id);
+    if (!ids.length) return;
+    const d = await fetch(`http://localhost:8744/isd/data?ids=${ids.join(',')}&year=${y}`).then(r => r.json());
+    if (d.error) throw new Error(d.reason);
+    if (d.temp) temps[y] = d.temp;
+  }));
+  if (!Object.keys(temps).length) throw new Error(`No ISD-Lite data for ${rows[rows.length-1].name} in ${startYear}–${endYear}`);
+  return temps;
+}
+
+// Hours per year with temp ≤ / ≥ threshold. Each day's share of qualifying readings is averaged
+// over the year, so years that switch between 3-hourly and hourly reports mid-year (O'Hare 1965:
+// 3-hourly Jan–Aug, hourly Sep–Dec) aren't weighted toward the better-covered months.
+function processHourly(temps, startYear, endYear, metric, threshold) {
+  const result = {};
+  for (let y = startYear; y <= endYear; y++) {
+    const t = temps[y];
+    if (!t) continue;
+    let fracSum = 0, days = 0, obs = 0;
+    for (let d = 0; d < t.length / 24; d++) {
+      let n = 0, hits = 0;
+      for (let i = d * 24; i < d * 24 + 24; i++) {
+        const v = t[i];
+        if (v == null) continue;
+        n++;
+        if (metric === 'hours_lte' ? v <= threshold : v >= threshold) hits++;
+      }
+      obs += n;
+      if (n >= 6) { fracSum += hits / n; days++; }
+    }
+    const ok = days >= 300;
+    const frac = days ? fracSum / days : 0;
+    const hours = Math.round(frac * t.length);
+    result[y] = {total: obs, count: hours, val: ok ? hours : null, pct: ok ? frac * 100 : null};
+  }
+  return result;
 }
 
 // ---- NOAA CDO ----
@@ -684,6 +875,42 @@ function processData(daily, startYear, endYear, metric, threshold) {
   return result;
 }
 
+// ---- Heat Index CDD (Open-Meteo daily) ----
+// Rothfusz equation for HI when T >= 80°F; linear approximation below.
+function heatIndex(tF, rh) {
+  if (tF < 80) return tF; // humidity effect negligible below 80°F
+  const T = tF, R = rh;
+  let hi = -42.379 + 2.04901523*T + 10.14333127*R
+            - 0.22475541*T*R - 0.00683783*T*T - 0.05481717*R*R
+            + 0.00122874*T*T*R + 0.00085282*T*R*R - 0.00000199*T*T*R*R;
+  // Adjustment for low humidity (RH < 13% and 80 <= T <= 112)
+  if (R < 13 && T <= 112) hi -= ((13 - R) / 4) * Math.sqrt((17 - Math.abs(T - 95)) / 17);
+  // Adjustment for high humidity (RH > 85% and 80 <= T <= 87)
+  if (R > 85 && T <= 87) hi += ((R - 85) / 10) * ((87 - T) / 5);
+  return hi;
+}
+
+function processHiCDD(daily, startYear, endYear) {
+  // Uses daily max temp + max RH (conservative: highest heat stress pairing)
+  const result = {};
+  for (let y = startYear; y <= endYear; y++) result[y] = {sum: 0, days: 0};
+  for (let i = 0; i < daily.time.length; i++) {
+    const yr = parseInt(daily.time[i].slice(0, 4));
+    if (!result[yr]) continue;
+    const tMax = daily.temperature_2m_max[i];
+    const rh   = daily.relative_humidity_2m_max?.[i] ?? daily.relative_humidity_2m_mean?.[i];
+    if (tMax == null || rh == null) continue;
+    const hi = heatIndex(tMax, rh);
+    result[yr].sum  += Math.max(0, hi - 65);
+    result[yr].days += 1;
+  }
+  const out = {};
+  for (let y = startYear; y <= endYear; y++) {
+    if (result[y].days >= 300) out[y] = {val: Math.round(result[y].sum)};
+  }
+  return out;
+}
+
 // ---- UI ----
 async function addStation() {
   const q = document.getElementById('stationInput').value.trim();
@@ -694,6 +921,11 @@ async function addStation() {
   loading.classList.add('show');
   try {
     const info = await resolveStation(q);
+    // For GHCND bulk source, attach nearest pre-cached station if not already set
+    if (!info.ghcnd_id && document.getElementById('dataSource').value === 'ghcnd') {
+      const nearest = findNearestGhcndStation(info.lat, info.lon);
+      if (nearest) info.ghcnd_id = nearest.ghcnd_id;
+    }
     const color = PALETTE[stations.length % PALETTE.length];
     stations.push({...info, id: Date.now(), color, hidden: false, data: null});
     document.getElementById('stationInput').value = '';
@@ -725,12 +957,24 @@ function updateCacheInfo() {
 function onSourceChange() {
   const src = document.getElementById('dataSource').value;
   const needsToken = src === 'noaa' || src === 'gsom' || src === 'nclim';
-  const isMonthly = src === 'gsom' || src === 'nclim';
+  const isMonthly  = src === 'gsom' || src === 'nclim';
+  const isHourly   = src === 'isd';
   document.getElementById('noaaTokenWrap').style.display = needsToken ? 'block' : 'none';
-  document.getElementById('thresholdMetrics').style.display = isMonthly ? 'none' : 'block';
+  document.getElementById('thresholdMetrics').style.display = isMonthly || isHourly ? 'none' : 'block';
   document.getElementById('monthlyMetrics').style.display = isMonthly ? 'block' : 'none';
+  document.getElementById('hourlyMetrics').style.display = isHourly ? 'block' : 'none';
   document.getElementById('thresholdWrap').style.display = isMonthly ? 'none' : 'block';
   document.getElementById('displayModeWrap').style.display = isMonthly ? 'none' : 'block';
+  const [pctOpt, cntOpt] = document.getElementById('displayMode').options;
+  pctOpt.text = isHourly ? '% of hours per year' : '% of days per year';
+  cntOpt.text = isHourly ? 'Hour count per year' : 'Day count per year';
+  if (isHourly) {
+    const thr = document.getElementById('threshold');
+    document.getElementById('threshLabel').textContent = 'Threshold (°F)';
+    if (parseFloat(thr.value) < 1) thr.value = '32';
+  } else if (!isMonthly) {
+    onMetricChange();  // restore the daily metric's threshold label/visibility
+  }
   localStorage.setItem('noaa_source', src);
 }
 
@@ -738,6 +982,9 @@ function onMetricChange() {
   const m = document.getElementById('metric').value;
   const lbl = document.getElementById('threshLabel');
   const thr = document.getElementById('threshold');
+  const isHiCdd = m === 'hi_cdd';
+  document.getElementById('thresholdWrap').style.display = isHiCdd ? 'none' : 'block';
+  document.getElementById('displayModeWrap').style.display = isHiCdd ? 'none' : 'block';
   if (m === 'precip_gte') {
     lbl.textContent = 'Threshold (inches)';
     if (parseFloat(thr.value) > 10) thr.value = '0.01';
@@ -818,7 +1065,7 @@ async function fetchAll() {
   const startYear = parseInt(document.getElementById('startYear').value);
   const endYear = parseInt(document.getElementById('endYear').value);
   const src = document.getElementById('dataSource').value;
-  const isMonthly = src === 'gsom' || src === 'nclim';
+  const isMonthly  = src === 'gsom' || src === 'nclim';
   const metric = getMetric();
   const threshold = parseFloat(document.getElementById('threshold').value);
   const btn = document.getElementById('fetchBtn');
@@ -849,6 +1096,17 @@ async function fetchAll() {
         }
         s.monthlyMode = metric === 'monthly_hilo' ? 'hilo' : 'anom';
         s.monthlyMetric = metric;
+      } else if (src === 'isd') {
+        const temps = await fetchISD(s, startYear, endYear);
+        s.data = processHourly(temps, startYear, endYear, metric, threshold);
+        s.monthlyMode = null;
+        s.monthlyMetric = null;
+      } else if (metric === 'hi_cdd') {
+        const daily = await fetchStationData(s, startYear, endYear);
+        if (!fromCache) lastFetched = Date.now();
+        s.data = processHiCDD(daily, startYear, endYear);
+        s.monthlyMode = 'degdays';
+        s.monthlyMetric = 'hi_cdd';
       } else {
         const daily = await fetchStationData(s, startYear, endYear);
         if (!fromCache) lastFetched = Date.now();
@@ -886,6 +1144,8 @@ function renderMonthlyChart(active, metric) {
   const years     = Array.from({length: endYear-startYear+1}, (_,i) => startYear+i);
   const isHilo    = metric === 'monthly_hilo';
   const isPrecip  = metric === 'precip_anom';
+  const isDegDays = metric === 'hdd' || metric === 'cdd' || metric === 'hi_cdd';
+  const ddLabel   = metric === 'hdd' ? 'HDD' : metric === 'hi_cdd' ? 'HI-CDD' : 'CDD';
 
   let allVals = [];
   active.forEach(s => years.forEach(y => {
@@ -898,8 +1158,9 @@ function renderMonthlyChart(active, metric) {
   const cW=W-pad.left-pad.right, cH=H-pad.top-pad.bottom;
 
   let minV, maxV;
-  if (isHilo) {
-    minV = Math.floor(Math.min(...allVals)-2); maxV = Math.ceil(Math.max(...allVals)+2);
+  if (isHilo || isDegDays) {
+    minV = isDegDays ? 0 : Math.floor(Math.min(...allVals)-2);
+    maxV = Math.ceil(Math.max(...allVals) * (isDegDays ? 1.1 : 1) + (isDegDays ? 0 : 2));
   } else {
     const absMax = Math.ceil(Math.max(Math.abs(Math.min(...allVals)), Math.abs(Math.max(...allVals))) * 1.15 / 0.5) * 0.5;
     minV = -absMax; maxV = absMax;
@@ -916,6 +1177,7 @@ function renderMonthlyChart(active, metric) {
     svgEl('line',{x1:pad.left,x2:W-pad.right,y1:yy,y2:yy,stroke:isZero?'#8b949e':'#1f2428','stroke-width':isZero?1.5:0.6});
     const lbl = svgEl('text',{x:pad.left-6,y:yy+4,fill:'#8b949e','font-size':9,'text-anchor':'end','font-family':'monospace'});
     if (isHilo) lbl.textContent = Math.round(v)+'°F';
+    else if (isDegDays) lbl.textContent = Math.round(v).toLocaleString();
     else lbl.textContent = (v>0?'+':'')+v.toFixed(isPrecip?2:1)+(isPrecip?'"':'°F');
   }
   if (!isHilo) {
@@ -932,6 +1194,41 @@ function renderMonthlyChart(active, metric) {
   });
 
   active.forEach(s => {
+    if (isDegDays) {
+      const pts = years.map(y=>({y,v:s.data[y]?.val})).filter(p=>p.v!=null);
+      if (pts.length < 2) return;
+      const coords = pts.map(p=>({y:p.y,v:p.v,xi:xP(p.y),yi:yP(p.v)}));
+      if (opts.raw) {
+        const lp=`M${coords[0].xi},${coords[0].yi} `+coords.slice(1).map(c=>`L${c.xi},${c.yi}`).join(' ');
+        svgEl('path',{d:lp,stroke:s.color,'stroke-width':'1.2',fill:'none','stroke-opacity':'0.4','stroke-linejoin':'round'});
+      }
+      if (opts.roll) {
+        const roll=coords.map((_,i)=>{const w=coords.slice(Math.max(0,i-2),i+3); return {xi:coords[i].xi,yi:yP(w.reduce((a,c)=>a+c.v,0)/w.length)};});
+        const rp=`M${roll[0].xi},${roll[0].yi} `+roll.slice(1).map(c=>`L${c.xi},${c.yi}`).join(' ');
+        svgEl('path',{d:rp,stroke:s.color,'stroke-width':'2',fill:'none','stroke-linejoin':'round'});
+      }
+      if (opts.trend) {
+        const reg=linReg(pts.map(p=>({x:p.y,y:p.v})));
+        const ty1=reg.m*pts[0].y+reg.b, ty2=reg.m*pts[pts.length-1].y+reg.b;
+        svgEl('line',{x1:xP(pts[0].y),y1:yP(ty1),x2:xP(pts[pts.length-1].y),y2:yP(ty2),stroke:s.color,'stroke-width':'1.2','stroke-dasharray':'5,4'});
+      }
+      if (opts.dots) {
+        const dotC = coords.length>30?coords.filter(c=>c.y%5===0||c.y===coords[0].y||c.y===coords[coords.length-1].y):coords;
+        dotC.forEach(c=>{
+          const dot=svgEl('circle',{cx:c.xi,cy:c.yi,r:3,fill:s.color,stroke:'#0d1117','stroke-width':'1.2'});
+          dot.style.cursor='pointer';
+          dot.addEventListener('mouseenter',e=>showTip(e,`${s.name}\n${c.y}: ${Math.round(c.v).toLocaleString()} ${metric==='hdd'?'HDD':'CDD'}`));
+          dot.addEventListener('mouseleave',hideTip);
+        });
+      }
+      const reg=linReg(pts.map(p=>({x:p.y,y:p.v})));
+      const trendStr=(reg.m>0?'+':'')+reg.m.toFixed(1)+' DD/yr';
+      const leg=document.createElement('div'); leg.className='leg';
+      leg.innerHTML=`<div class="leg-line" style="background:${s.color}"></div><span>${s.name}</span><span style="color:var(--muted);font-size:.65rem;margin-left:4px">${trendStr}</span>`;
+      leg.onclick=()=>{s.hidden=true;renderStationList();renderChart();};
+      legend.appendChild(leg);
+      return;
+    }
     if (isHilo) {
       function drawMLine(valKey, opacity) {
         const pts = years.map(y=>({y,v:s.data[y]?.[valKey]})).filter(p=>p.v!=null);
@@ -1007,7 +1304,10 @@ function renderMonthlyChart(active, metric) {
   const metricLabel = {
     temp_anom:'Annual avg temp anomaly (°F vs 1991–2020)',
     monthly_hilo:'Annual avg monthly high / low (°F)',
-    precip_anom:'Annual precip anomaly (in vs 1991–2020)'
+    precip_anom:'Annual precip anomaly (in vs 1991–2020)',
+    hdd:'Heating degree days (annual, base 65°F)',
+    cdd:'Cooling degree days (annual, base 65°F)',
+    hi_cdd:'Heat Index CDD (annual, base 65°F, Rothfusz)'
   }[metric] || metric;
   const src = document.getElementById('dataSource').value;
   const srcLabel = {gsom:'GHCN Monthly/GSOM', nclim:'nClimDiv'}[src] || src;
@@ -1056,6 +1356,7 @@ function renderChart() {
   const metric    = document.getElementById('metric').value;
   const threshold = parseFloat(document.getElementById('threshold').value);
   const years     = Array.from({length: endYear-startYear+1}, (_,i) => startYear+i);
+  const unit      = getMetric().startsWith('hours_') ? 'hours' : 'days';
 
   const active = stations.filter(s => s.data && !s.hidden);
   if (!active.length) {
@@ -1066,7 +1367,7 @@ function renderChart() {
   // Find value range
   let allVals = [];
   active.forEach(s => years.forEach(y => {
-    const v = mode==='pct' ? s.data[y]?.pct : s.data[y]?.count;
+    const v = mode==='pct' ? s.data[y]?.pct : s.data[y]?.val;
     if (v != null) allVals.push(v);
   }));
   if (!allVals.length) return;
@@ -1099,7 +1400,7 @@ function renderChart() {
 
   // Draw each station
   active.forEach(s => {
-    const pts = years.map(y => ({ y, v: mode==='pct' ? s.data[y]?.pct : s.data[y]?.count }))
+    const pts = years.map(y => ({ y, v: mode==='pct' ? s.data[y]?.pct : s.data[y]?.val }))
                      .filter(p => p.v != null);
     if (!pts.length) return;
 
@@ -1131,7 +1432,7 @@ function renderChart() {
       dotYears.forEach(c => {
         const dot = svgEl('circle',{cx:c.xi,cy:c.yi,r:3.5,fill:s.color,stroke:'#0d1117','stroke-width':'1.5'});
         dot.style.cursor='pointer';
-        const val = mode==='pct' ? c.v.toFixed(1)+'%' : c.v+' days';
+        const val = mode==='pct' ? c.v.toFixed(1)+'%' : c.v+' '+unit;
         dot.addEventListener('mouseenter', e => showTip(e, `${s.name}\n${c.y}: ${val}`));
         dot.addEventListener('mouseleave', hideTip);
       });
@@ -1139,7 +1440,7 @@ function renderChart() {
 
     // Legend entry
     const reg2 = linReg(pts.map(p=>({x:p.y,y:p.v})));
-    const trendStr = (reg2.m>0?'+':'')+reg2.m.toFixed(2)+(mode==='pct'?'%':' days')+'/yr';
+    const trendStr = (reg2.m>0?'+':'')+reg2.m.toFixed(2)+(mode==='pct'?'%':' '+unit)+'/yr';
     const leg = document.createElement('div');
     leg.className = 'leg';
     leg.innerHTML = `<div class="leg-line" style="background:${s.color}"></div><span>${s.name}</span><span style="color:var(--muted);font-size:.65rem;margin-left:4px">${trendStr}</span>`;
@@ -1147,8 +1448,9 @@ function renderChart() {
     legend.appendChild(leg);
   });
 
-  const metricLabel = {low_lte:`low ≤ ${threshold}°F`, high_gte:`high ≥ ${threshold}°F`, low_gte:`low ≥ ${threshold}°F`, high_lte:`high ≤ ${threshold}°F`, precip_gte:`precip ≥ ${threshold}"`}[document.getElementById('metric').value];
-  document.getElementById('chartSub').textContent = `Days where ${metricLabel} · ${startYear}–${endYear} · Source: Open-Meteo`;
+  const metricLabel = {low_lte:`low ≤ ${threshold}°F`, high_gte:`high ≥ ${threshold}°F`, low_gte:`low ≥ ${threshold}°F`, high_lte:`high ≤ ${threshold}°F`, precip_gte:`precip ≥ ${threshold}"`, hours_lte:`temp ≤ ${threshold}°F`, hours_gte:`temp ≥ ${threshold}°F`}[getMetric()];
+  const srcLabel = {openmeteo:'Open-Meteo', ghcnd:'GHCND bulk', noaa:'NOAA CDO', isd:'ISD-Lite hourly'}[document.getElementById('dataSource').value] || 'Open-Meteo';
+  document.getElementById('chartSub').textContent = `${unit === 'hours' ? 'Hours' : 'Days'} where ${metricLabel} · ${startYear}–${endYear} · Source: ${srcLabel}`;
 }
 
 function renderStats() {
@@ -1169,12 +1471,15 @@ function renderStats() {
   const monthlyActive = active.filter(s => s.monthlyMode);
   if (monthlyActive.length) {
     const metric = monthlyActive[0].monthlyMetric;
-    const isHilo = metric === 'monthly_hilo';
-    const isPrecip = metric === 'precip_anom';
+    const isHilo    = metric === 'monthly_hilo';
+    const isPrecip  = metric === 'precip_anom';
+    const isDegDays = metric === 'hdd' || metric === 'cdd' || metric === 'hi_cdd';
+    const ddLabel   = metric === 'hdd' ? 'HDD' : metric === 'hi_cdd' ? 'HI-CDD' : 'CDD';
     if (isHilo) {
       thead.innerHTML = '<tr><th>Station</th><th>Avg High</th><th>Avg Low</th><th>Hottest Year</th><th>Coolest Year</th><th>Trend (high)/yr</th></tr>';
+    } else if (isDegDays) {
+      thead.innerHTML = `<tr><th>Station</th><th>Avg ${ddLabel}</th><th>Most</th><th>Least</th><th>Trend/yr</th></tr>`;
     } else {
-      const unit = isPrecip ? '"' : '°F';
       thead.innerHTML = `<tr><th>Station</th><th>Avg Anomaly</th><th>Warmest/Wettest</th><th>Coolest/Driest</th><th>Baseline</th><th>Trend/yr</th></tr>`;
     }
     monthlyActive.forEach(s => {
@@ -1192,6 +1497,21 @@ function renderStats() {
           <td>${avgHi.toFixed(1)}°F</td><td>${avgLo!=null?avgLo.toFixed(1)+'°F':'—'}</td>
           <td>${maxHiY}</td><td>${minHiY}</td>
           <td style="color:${reg.m<0?'var(--green)':'var(--red)'}">${reg.m>0?'+':''}${reg.m.toFixed(2)}°F/yr</td>`;
+      } else if (isDegDays) {
+        const pts = years.map(y=>({y,v:s.data[y]?.val})).filter(p=>p.v!=null);
+        if (!pts.length) return;
+        const vals = pts.map(p=>p.v);
+        const avg = vals.reduce((a,b)=>a+b,0)/vals.length;
+        const maxV=Math.max(...vals), minV=Math.min(...vals);
+        const maxY=pts[vals.indexOf(maxV)].y, minY=pts[vals.indexOf(minV)].y;
+        const reg = linReg(pts.map(p=>({x:p.y,y:p.v})));
+        // For HDD, more = colder; for CDD/HI-CDD, more = hotter
+        const trendColor = metric==='hdd' ? (reg.m<0?'var(--green)':'var(--red)') : (reg.m>0?'var(--red)':'var(--green)');
+        tr.innerHTML = `<td style="color:${s.color};font-weight:bold">${s.name}</td>
+          <td>${Math.round(avg).toLocaleString()} ${ddLabel}</td>
+          <td>${maxY} (${Math.round(maxV).toLocaleString()})</td>
+          <td>${minY} (${Math.round(minV).toLocaleString()})</td>
+          <td style="color:${trendColor}">${reg.m>0?'+':''}${reg.m.toFixed(1)} ${ddLabel}/yr</td>`;
       } else {
         const unit = isPrecip ? '"' : '°F';
         const pts = years.map(y=>({y,v:s.data[y]?.val})).filter(p=>p.v!=null);
@@ -1214,13 +1534,14 @@ function renderStats() {
     return;
   }
 
-  // Daily-mode stations
+  // Daily- and hourly-mode stations
+  const unit = getMetric().startsWith('hours_') ? 'hours' : 'days', u = unit[0];
   const hrow = document.createElement('tr');
-  hrow.innerHTML = '<th>Station</th><th>Period Avg</th><th>Peak Year</th><th>Mildest Year</th><th>First → Last</th><th>Δ Total</th><th>Trend/yr</th><th>Avg Days</th>';
+  hrow.innerHTML = `<th>Station</th><th>Period Avg</th><th>Peak Year</th><th>Mildest Year</th><th>First → Last</th><th>Δ Total</th><th>Trend/yr</th><th>Avg ${unit === 'hours' ? 'Hours' : 'Days'}</th>`;
   thead.appendChild(hrow);
 
   active.forEach(s => {
-    const pts = years.map(y=>({y, v:mode==='pct'?s.data[y]?.pct:s.data[y]?.count, d:s.data[y]?.count})).filter(p=>p.v!=null);
+    const pts = years.map(y=>({y, v:mode==='pct'?s.data[y]?.pct:s.data[y]?.val, d:s.data[y]?.count})).filter(p=>p.v!=null);
     if (!pts.length) return;
     const vals = pts.map(p=>p.v);
     const avg = (vals.reduce((a,b)=>a+b,0)/vals.length);
@@ -1229,7 +1550,7 @@ function renderStats() {
     const reg = linReg(pts.map(p=>({x:p.y,y:p.v})));
     const delta = pts[pts.length-1].v - pts[0].v;
     const avgDays = Math.round(pts.map(p=>p.d).reduce((a,b)=>a+b,0)/pts.length);
-    const fmt = v => mode==='pct' ? v.toFixed(1)+'%' : Math.round(v)+'d';
+    const fmt = v => mode==='pct' ? v.toFixed(1)+'%' : Math.round(v)+u;
     const tr = document.createElement('tr');
     tr.innerHTML = `
       <td style="color:${s.color};font-weight:bold">${s.name}</td>
@@ -1238,8 +1559,8 @@ function renderStats() {
       <td>${minY} (${fmt(minV)})</td>
       <td>${pts[0].y}:${fmt(pts[0].v)} → ${pts[pts.length-1].y}:${fmt(pts[pts.length-1].v)}</td>
       <td style="color:${delta<0?'var(--green)':'var(--red)'}">${delta>0?'+':''}${fmt(delta)}</td>
-      <td style="color:${reg.m<0?'var(--green)':'var(--red)'}">${reg.m>0?'+':''}${reg.m.toFixed(2)}${mode==='pct'?'%':'d'}/yr</td>
-      <td>${avgDays} days/yr</td>`;
+      <td style="color:${reg.m<0?'var(--green)':'var(--red)'}">${reg.m>0?'+':''}${reg.m.toFixed(2)}${mode==='pct'?'%':u}/yr</td>
+      <td>${avgDays} ${unit}/yr</td>`;
     tbody.appendChild(tr);
   });
 }

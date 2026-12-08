@@ -1,0 +1,7 @@
+# Proxy cache (rebuilt on demand; ~1 GB)
+noaa_cache/
+noaa_cache.zip
+noaa_cache.zip.tmp
+
+__pycache__/
+*.pyc
