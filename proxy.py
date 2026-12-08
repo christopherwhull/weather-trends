@@ -6,6 +6,7 @@ with the token passed as a query param (?token=...) converted to a header.
 Caches responses to disk when the request's enddate is more than 1 year ago
 (historical data never changes). Cache lives next to this script in noaa_cache/.
 """
+from __future__ import annotations   # keeps "bytes | None" style hints working on Python 3.8/3.9
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from urllib.request import urlopen, Request
 from urllib.parse import urlparse, parse_qs, urlencode
@@ -467,15 +468,25 @@ def unzip_cache():
     log(f"  Extracted {n:,} files in {time.time()-t0:.1f}s")
 
 def zip_cache():
-    if not MEM_CACHE:
+    # Memory plus any disk files never loaded (e.g. written by import_ghcnd.py while
+    # the proxy was running and not requested since), so the zip is a full backup
+    on_disk = set()
+    if os.path.isdir(CACHE_DIR):
+        on_disk = {f[:-5] for f in os.listdir(CACHE_DIR) if f.endswith(".json")}
+    keys = sorted(set(MEM_CACHE) | on_disk)
+    if not keys:
         log("Cache empty — nothing to zip")
         return
-    log(f"Zipping {len(MEM_CACHE):,} cache entries to {CACHE_ZIP} …")
+    log(f"Zipping {len(keys):,} cache entries to {CACHE_ZIP} …")
     t0 = time.time()
     tmp = CACHE_ZIP + ".tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
-        for key, data in MEM_CACHE.items():
-            zf.writestr(os.path.join("noaa_cache", key + ".json"), data)
+        for key in keys:
+            data = MEM_CACHE.get(key)
+            if data is None:
+                with open(_cache_path(key), "rb") as f:
+                    data = f.read()
+            zf.writestr(f"noaa_cache/{key}.json", data)
     os.replace(tmp, CACHE_ZIP)
     size_mb = os.path.getsize(CACHE_ZIP) / 1_048_576
     log(f"  Done: {size_mb:.1f} MB in {time.time()-t0:.1f}s")

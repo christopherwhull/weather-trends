@@ -2,7 +2,7 @@
 
 A local web app for visualizing multi-decade weather trends across multiple stations. Compare daily threshold counts, temperature anomalies, and precipitation trends using free and authenticated NOAA data sources.
 
-![v1.1](https://img.shields.io/badge/version-1.1-blue)
+![v1.1.1](https://img.shields.io/badge/version-1.1.1-blue)
 
 ---
 
