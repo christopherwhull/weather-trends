@@ -2,7 +2,7 @@
 
 A local web app for visualizing multi-decade weather trends across multiple stations. Compare daily threshold counts, temperature anomalies, and precipitation trends using free and authenticated NOAA data sources.
 
-![v1.1.1](https://img.shields.io/badge/version-1.1.1-blue)
+![v1.1.2](https://img.shields.io/badge/version-1.1.2-blue)
 
 ---
 
@@ -47,9 +47,7 @@ A free NOAA API token is available at [www.ncdc.noaa.gov/cdo-web/token](https://
 ```
 Browser (weather-chart.html on :8743)
     │
-    ├── Open-Meteo API ──────────────────── direct (CORS-open)
-    │
-    └── proxy.py (:8744)
+    └── proxy.py (:8744) — every data source goes through it
             ├── /noaa/*  → NOAA CDO API (token in header)
             ├── /caag/*  → NOAA CAAG divisional API (no auth)
             ├── /ghcnd/* → GHCND bulk data (cache only; fill with import_ghcnd.py)
@@ -64,6 +62,10 @@ Browser (weather-chart.html on :8743)
 python import_ghcnd.py USW00094846 USW00014819   # specific stations
 python import_top_airports.py --workers 8          # top 100 US airports
 ```
+
+### Project manifest
+
+[`project.json`](project.json) lists the commands, ports, files, data sources and cache behavior in machine-readable form, with practical hints and a log of the design choices made while building the app with Claude Code.
 
 ---
 

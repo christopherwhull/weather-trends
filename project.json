@@ -1,0 +1,241 @@
+{
+  "name": "weather-trends",
+  "displayName": "Weather Threshold Chart",
+  "version": "1.1.2",
+  "description": "Local web app that charts multi-decade weather trends per station: days or hours per year past a temperature or precipitation threshold, degree days, and temperature/precipitation anomalies, from free NOAA and Open-Meteo data.",
+  "repository": "https://github.com/christopherwhull/weather-trends",
+  "license": "MIT",
+  "docs": ["README.md", "INSTALL.md"],
+
+  "requirements": {
+    "python": ">=3.8, standard library only (run on 3.9.13 and 3.14.2; 3.8 checked against its grammar, not run)",
+    "browser": "any modern browser",
+    "node": "optional, only to run test.js",
+    "noaaToken": "optional, only for the noaa, gsom and nclim sources"
+  },
+
+  "ports": {
+    "web": 8743,
+    "proxy": 8744
+  },
+
+  "commands": {
+    "proxy": "python proxy.py",
+    "web": "python -m http.server 8743",
+    "open": "http://localhost:8743/",
+    "launchWindows": "launch.bat",
+    "test": "node test.js",
+    "importStations": "python import_ghcnd.py <GHCND_ID> [<GHCND_ID> ...] [--start YEAR] [--end YEAR]",
+    "importTopAirports": "python import_top_airports.py [--start YEAR] [--end YEAR] [--workers N]",
+    "stopProxy": "Ctrl+C in the proxy's terminal (saves noaa_cache.zip)"
+  },
+
+  "files": {
+    "weather-chart.html": "The whole app: UI, data fetching, processing and SVG chart (single file, no build step)",
+    "index.html": "Redirects / to weather-chart.html",
+    "proxy.py": "Local proxy on :8744 — CORS for NOAA CDO, Open-Meteo, CAAG and ISD-Lite fetches, GHCND bulk serving, and the cache",
+    "import_ghcnd.py": "Downloads GHCND by-station files from NCEI and writes them into the proxy cache in CDO JSON format",
+    "import_top_airports.py": "Runs import_ghcnd for the top 100 US airports in parallel",
+    "test.js": "Node tests for the page's pure functions (copies of the functions, not imports)",
+    "launch.bat": "Windows: opens the proxy in its own window, starts the web server, opens the app",
+    ".claude/launch.json": "Server configs for Claude Code's browser preview (weather-chart on 8743, proxy on 8744)",
+    ".gitignore": "Keeps the cache (noaa_cache/, noaa_cache.zip) out of git",
+    "project.json": "This manifest"
+  },
+
+  "dataSources": [
+    {
+      "id": "openmeteo",
+      "name": "Open-Meteo",
+      "token": false,
+      "resolution": "daily",
+      "coverage": "global, 1940 to present (reanalysis grid, not a station)",
+      "proxyRoute": "/meteo",
+      "note": "Only source for the Heat Index CDD metric"
+    },
+    {
+      "id": "ghcnd",
+      "name": "GHCND bulk",
+      "token": false,
+      "resolution": "daily",
+      "coverage": "US and global stations, 1800s to present, but only the stations and years you import",
+      "proxyRoute": "/ghcnd/ (cache only, never fetches)",
+      "note": "Import with import_ghcnd.py or import_top_airports.py first"
+    },
+    {
+      "id": "isd",
+      "name": "ISD-Lite hourly",
+      "token": false,
+      "resolution": "hourly",
+      "coverage": "US stations with a WBAN number (mostly airports), 1901 to August 2025",
+      "proxyRoute": "/isd/find, /isd/data",
+      "note": "Files on NOAA's S3 bucket; NOAA stopped updating ISD-Lite in Aug 2025, so the last full year is 2024"
+    },
+    {
+      "id": "noaa",
+      "name": "NOAA CDO daily (GHCND)",
+      "token": true,
+      "resolution": "daily",
+      "coverage": "US and global stations, 1800s to present",
+      "proxyRoute": "/noaa/"
+    },
+    {
+      "id": "gsom",
+      "name": "GHCN Monthly (GSOM)",
+      "token": true,
+      "resolution": "monthly",
+      "coverage": "US and global stations, 1800s to present",
+      "proxyRoute": "/noaa/",
+      "note": "Requested in 10-year chunks to stay within API limits"
+    },
+    {
+      "id": "nclim",
+      "name": "nClimDiv (bias-adjusted climate divisions)",
+      "token": "for the division lookup only",
+      "resolution": "monthly, shown as annual",
+      "coverage": "contiguous US, 1895 to present",
+      "proxyRoute": "/caag/ (data, no auth), /noaa/ (division lookup)"
+    }
+  ],
+
+  "cache": {
+    "proxy": {
+      "folder": "noaa_cache/",
+      "zip": "noaa_cache.zip",
+      "fileName": "SHA-256 of the request URL + .json",
+      "policy": "Cached when the requested period ended more than 1 year ago; CAAG always; GHCND bulk is written by the importers",
+      "memory": "All entries are loaded into memory at startup; files added while running are read from disk on first use",
+      "shutdown": "Ctrl+C zips the whole cache to noaa_cache.zip; on startup the zip is restored only if noaa_cache/ is empty",
+      "inGit": false
+    },
+    "browser": {
+      "store": "localStorage, keys starting wx_v3_",
+      "clear": "Clear Cache button in the app"
+    }
+  },
+
+  "hints": {
+    "running": [
+      "Start the proxy before fetching anything: every source, Open-Meteo included, goes through it",
+      "Stop the proxy with Ctrl+C. Closing its terminal ends it without writing noaa_cache.zip (the noaa_cache/ folder is still kept)",
+      "The page has http://localhost:8744 written into it; changing the proxy port means editing weather-chart.html too",
+      "The first Open-Meteo fetch of a long range can take 30–60 seconds; repeats come from the cache",
+      "On Windows with several Pythons installed, run a specific one with the py launcher, e.g. py -3.9 proxy.py"
+    ],
+    "data": [
+      "GHCND bulk shows 'No GHCND bulk data found for this station/range' until the station is imported; the running proxy picks up new imports without a restart",
+      "Airport GHCND IDs are USW000 followed by the 5-digit WBAN number (O'Hare = USW00094846)",
+      "KMDW maps to USC00111577 (Chicago Midway 3 SW) for its 1942–2024 record; the airport's own USW00014819 record is much shorter. The two agree within 0.1°F where they overlap. 1980 is missing",
+      "ISD-Lite ends in August 2025, so 2025 is a partial year and is dropped",
+      "Daily counts skip a year with fewer than 300 days of data; hourly counts need 300 days with at least 6 readings each. Skipped years are gaps, not zeros",
+      "Hourly counts average each day's share of qualifying readings, so a station that switches from 3-hourly to hourly reports mid-year is not skewed",
+      "ISD station IDs change over a station's history; the proxy merges them by WBAN, or by ICAO when one is given",
+      "City names and coordinates use the nearest curated airport station for GHCND bulk"
+    ],
+    "cache": [
+      "To clear the proxy cache: stop the proxy, then delete both noaa_cache/ and noaa_cache.zip. Deleting only the folder brings it back from the zip",
+      "Browser settings and cached datasets are kept per origin: http://localhost:8743 and http://127.0.0.1:8743 are separate, which gives a clean first-run state for testing",
+      "After editing weather-chart.html, hard-refresh (Ctrl+Shift+R) to avoid a stale copy"
+    ],
+    "development": [
+      "test.js holds copies of the page's pure functions; when you change one of them in weather-chart.html, update its copy in test.js",
+      "Run node test.js before every commit",
+      "Keep proxy.py importable on Python 3.8: keep 'from __future__ import annotations' at the top",
+      "Before a release, clone the tag into a fresh folder and run it as INSTALL.md describes"
+    ]
+  },
+
+  "aiInteraction": {
+    "assistant": "Claude Code (Claude desktop app), working in a local clone with the user directing each step",
+    "workflow": [
+      "The user states each change in a short chat message; Claude implements it, runs node test.js, and checks the page in the app's browser preview",
+      "Servers run from .claude/launch.json (browser preview) or in terminal tabs; Claude Code's auto-mode blocked starting them as background PowerShell jobs",
+      "Work is committed straight to master. A release is: update the README version badge, commit, annotated tag vX.Y.Z, push master and the tag, then a GitHub release with notes (gh release create)",
+      "Claude publishes, pushes or releases only when the user asks in chat",
+      "Releases are checked by cloning the tag into a fresh folder (install-test, kept out of git via .git/info/exclude) and following INSTALL.md"
+    ],
+    "guardrails": [
+      "NOAA tokens are entered only in the page's token field (kept in browser localStorage), never in chat, code, commits or command lines. A token pasted into an AI chat is treated as exposed: regenerate it",
+      "Personal details are never sent to outside services or put in the repo",
+      "The cache (~1 GB) is never committed",
+      "Claude asks before deleting anything it did not create and before any outward-facing step the user has not asked for"
+    ],
+    "decisions": [
+      {
+        "request": "Load the top 100 airports",
+        "choice": "import_top_airports.py runs import_ghcnd for 102 airports in parallel (default 4 workers)",
+        "why": "NOAA throttles at about 10 parallel downloads"
+      },
+      {
+        "request": "A dropdown to use GHCND",
+        "choice": "New 'GHCND bulk' source: by-station .csv.gz files from NCEI converted into the proxy cache in the same JSON format as the CDO API, served by a cache-only /ghcnd/ route",
+        "why": "No token, no API rate limits, and the page's existing CDO parsing is reused"
+      },
+      {
+        "request": "City and lat/lon entries should work with GHCND",
+        "choice": "Use the nearest station from the curated ICAO-to-GHCND map",
+        "why": "Uses stations already known to have long airport records, without loading NOAA's full station list into the page"
+      },
+      {
+        "request": "Zip the cache on graceful shutdown, unzip on startup",
+        "choice": "atexit plus KeyboardInterrupt handling; unzip only when noaa_cache/ is empty; write to a .tmp file, then rename",
+        "why": "Windows has no SIGTERM; the temporary file keeps an interrupted zip from replacing a good one"
+      },
+      {
+        "request": "Can CUDA accelerate the lookups?",
+        "choice": "No GPU; instead the whole cache is loaded into memory at startup, with a disk fallback",
+        "why": "Lookups are hash-keyed file reads limited by disk access, not by computation"
+      },
+      {
+        "request": "Which station should MDW use, and find its older record",
+        "choice": "KMDW maps to USC00111577 (Chicago Midway 3 SW)",
+        "why": "Long record 1942–2024 that agrees with the airport station within 0.1°F where they overlap"
+      },
+      {
+        "request": "Open the app when no page is given in the URL",
+        "choice": "index.html with a meta refresh to weather-chart.html",
+        "why": "Works with python -m http.server without any server changes"
+      },
+      {
+        "request": "Best source for hourly temperature",
+        "choice": "ISD-Lite, read from NOAA's S3 bucket",
+        "why": "Free, no token, decades of hourly airport data; NCEI's old ISD-Lite URL now redirects to S3. Its data ends Aug 2025; GHCNh was named as a possible successor but not evaluated"
+      },
+      {
+        "request": "Add ISD-Lite",
+        "choice": "Hours at or below / at or above a threshold, from the average share of qualifying readings per day (days need 6+ readings, years need 300+ such days); station IDs merged across WBAN/ICAO history",
+        "why": "A plain hour count is skewed when a station changes how often it reports; averaging per day removes that"
+      },
+      {
+        "request": "(found by Claude while testing) Years with little data were plotted as 0",
+        "choice": "Charts and statistics use the per-year value, which is empty when a year has fewer than 300 days of data",
+        "why": "A gap is honest; a zero looks like a real record low"
+      },
+      {
+        "request": "Push and publish version 1.1",
+        "choice": "Added .gitignore for the cache, tagged v1.1, GitHub release with notes",
+        "why": "The cache is ~1 GB and rebuildable"
+      },
+      {
+        "request": "Install into a new folder for an all-up install test",
+        "choice": "Fresh clone of the v1.1 tag, servers run as INSTALL.md says, page opened on 127.0.0.1 for a clean browser state",
+        "why": "Tests what a new user gets, not the developer's working copy"
+      },
+      {
+        "request": "Fix the install-test findings and release",
+        "choice": "v1.1.1 keeps Python 3.8 support (from __future__ import annotations) rather than raising the requirement; the zip includes disk-only files; INSTALL.md rewritten; Cache panel refreshes",
+        "why": "Keeping the documented requirement was a one-line fix"
+      },
+      {
+        "request": "Install Python 3.9",
+        "choice": "Python 3.9.13 from python.org via winget, per user, not on PATH, no file associations; run with py -3.9",
+        "why": "Tests old-Python support without changing the default Python (3.14)"
+      },
+      {
+        "request": "Create project.json with hints, documenting the AI interaction choices",
+        "choice": "This file: commands, data sources, cache behavior, hints, and this decision log",
+        "why": "One place for people and AI assistants to learn how the project runs and why it is built this way"
+      }
+    ]
+  }
+}
